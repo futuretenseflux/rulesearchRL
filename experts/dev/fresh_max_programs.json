@@ -1,0 +1,890 @@
+[
+ {
+  "model": "anthropic/claude-opus-5-6",
+  "effort": "max",
+  "epoch": 3,
+  "reward": 0.2078,
+  "program": "\"\"\"v7: working expert + 5 archived experts + candidate expert, period-aware switching.\"\"\"\n\nP0C = 16.0\nHBR = 0.008\nHBC = 0.012\nGAM = 0.1\nEPS = 0.02\nETA = 0.1\n\nSTATE = {\n    \"P\": (d_in, d_in), \"p\": (d_in,), \"Px\": (d_in,), \"x_prev\": (d_in,),\n    \"WA\": (d_out, d_in), \"bA\": (d_out,), \"dy\": (d_out,),\n    \"WC\": (d_out, d_in), \"bC\": (d_out,), \"yC\": (d_out,),\n    \"W1\": (d_out, d_in), \"W2\": (d_out, d_in), \"W3\": (d_out, d_in), \"W4\": (d_out, d_in), \"W5\": (d_out, d_in),\n    \"B\": (5, d_out), \"PR\": (5, d_out),\n    \"l\": (5,), \"g\": (5,), \"a\": (5,), \"pi\": (5,), \"v\": (5,), \"cf\": (5,), \"idx\": (5,),\n    \"sA\": (5,), \"sB\": (5,), \"sC\": (5,), \"t\": (1,),\n    \"kR\": (1,), \"kC\": (1,), \"fiR\": (1,), \"fiC\": (1,),\n}\n\n\ndef init(S):\n    D = push(eye(5), zeros(5))\n    c = ones(5)\n    c = ones(5) + D @ c\n    c = ones(5) + D @ c\n    c = ones(5) + D @ c\n    c = ones(5) + D @ c\n    S.idx = c\n    p0 = where(is_class, P0C / d_in, 9 / (d_in + 1))\n    S.P = eye(d_in)\n    S.sA = (abs(c - 1) < 0.5) + (abs(c - 2) < 0.5) + (abs(c - 3) < 0.5) + p0 * (abs(c - 4) < 0.5) + where(is_class, -4.6, -4.4) * (abs(c - 5) < 0.5)\n    S.sB = (abs(c - 1) < 0.5) + 0.1 * (abs(c - 2) < 0.5) + 0.01 * (abs(c - 4) < 0.5)\n    S.a = 2000 - c\n    S.pi = p0 * ones(5)\n    S.v = ones(5)\n    S.yC = where(is_class, 1 / d_out, 0) * ones(d_out)\n\n\ndef step(S, x, f):\n    t2 = S.idx > 1.5\n    t3 = S.idx > 2.5\n    t4 = S.idx > 3.5\n    E5 = S.idx > 4.5\n    E1 = 1 - t2\n    E2 = t2 - t3\n    E3 = t3 - t4\n    E4 = t4 - E5\n    on = S.t > 0\n    q = dot(S.sA, E1)\n    rho = dot(S.sA, E2)\n    l0 = dot(S.sA, E3)\n    pc = dot(S.sA, E4)\n    lq = dot(S.sA, E5)\n    V2 = dot(S.sB, E1)\n    s2 = dot(S.sB, E2)\n    hv = dot(S.sB, E3)\n    sh0 = dot(S.sB, E4)\n    tau = dot(S.sC, E1)\n    tcl = dot(S.sC, E2)\n    Pd = dot(S.sC, E3)\n    kap = dot(S.sC, E4)\n    hb = where(is_class, HBC, HBR)\n    xx = dot(S.x_prev, S.x_prev) + 1\n    f2 = sum(f * f) / d_out\n    V2 = V2 + on * maximum(1 / (S.t + 4), 0.01) * (f2 - V2)\n    p0 = where(is_class, P0C / d_in, clip(V2 / s2 - 1, 1, 50) / (d_in + 1))\n    # evidence for every archived expert and for the candidate\n    E = f - S.PR\n    eC = f - S.yC\n    hd = 0.5 * d_out\n    vr = s2 * S.v\n    vC = s2 * (1 + pc * xx)\n    L0 = where(is_class, log((1 - EPS) * dot(S.yC, f) + EPS / d_out), -hd * (sum(eC * eC) / d_out / vC + log(vC)))\n    L = where(is_class, log((1 - EPS) * (S.PR @ f) + EPS / d_out), -hd * ((E * E) @ ones(d_out) / d_out / vr + log(vr)))\n    m = maximum(L0, max(L))\n    w0 = l0 * exp(L0 - m)\n    w = S.l * exp(L - m)\n    new = on * (w0 > max(w))\n    w = where(new * onehot_argmax(S.a), w0, w)\n    w0 = w0 * (1 - new)\n    z = w0 + sum(w)\n    w = w / z\n    w0 = w0 / z\n    g = on * onehot_argmax(w)\n    same = dot(g, S.g) * (1 - new)\n    pk = where(new, pc, dot(g, S.pi)) + (1 - on)\n    # fetch the active expert (promote the candidate when it wins)\n    g1 = dot(g, E1)\n    g2 = dot(g, E2)\n    g3 = dot(g, E3)\n    g4 = dot(g, E4)\n    g5 = dot(g, E5)\n    WF = where(new, S.WC, where(g1, S.W1, where(g2, S.W2, where(g3, S.W3, where(g4, S.W4, S.W5)))))\n    BO = g @ S.B\n    bF = where(new, S.bC, BO)\n    u = on * where(new, eC, g @ E)\n    pr = f - u\n    c = where(is_class, (1 - sum(pr * pr)) / maximum(d_out - 1, 1), 1)\n    # Bayesian linear update, covariance = rho * [P p; p' q], restarted on a switch\n    rho = where(same, rho, pk)\n    Px = where(same, S.Px, pk * S.x_prev)\n    q = where(same, q, 1)\n    Pb = rho * (same * dot(S.p, S.x_prev) + q)\n    vx = dot(S.x_prev, Px) + Pb\n    den = 1 + c * vx\n    r2 = c / (den * rho)\n    rP = sqrt(r2) * Px\n    S.P = where(same, S.P, eye(d_in)) - outer(rP, rP)\n    S.p = same * S.p - (r2 * Pb) * Px\n    q = q - r2 * Pb * Pb\n    S.WA = where(same, S.WA, WF) + outer(u / den, Px)\n    S.bA = where(same, S.bA, bF) + (Pb / den) * u\n    # lagged archive copy\n    WS = WF + GAM * (S.WA - WF)\n    S.W1 = where(g1, WS, S.W1)\n    S.W2 = where(g2, WS, S.W2)\n    S.W3 = where(g3, WS, S.W3)\n    S.W4 = where(g4, WS, S.W4)\n    S.W5 = where(g5, WS, S.W5)\n    S.B += outer(g, bF + GAM * (S.bA - bF) - BO)\n    # forgetting rate phi: raise it while errors correlate with recent movement\n    h = same * dot(u, S.dy)\n    hv = hv + 0.05 * (h * h - hv)\n    lq = clip(lq + ETA * clip(h / sqrt(hv + 1e-20), -2, 2), -8, log(0.7 / (d_in + 1)))\n    phi = exp(lq)\n    pia = pk - c * pk * pk / (1 + c * xx * pk)\n    gr = minimum(1 + phi, maximum(p0 / pia, 1))\n    rho = rho * gr\n    S.pi = where(g, pia * gr, S.pi)\n    e2 = sum(u * u) / d_out / (1 + vx)\n    s2 = s2 + on * maximum(1 / (S.t + 5), 0.02) * (minimum(e2, 5 * s2) - s2)\n    s2 = maximum(s2, 0.0001 * V2 + 1e-8)\n    # candidate expert: learns from the moment evidence for a change builds up\n    keep = on * (1 - new) * (w0 > minimum(1.8 * sh0, 0.02))\n    cC = where(is_class, (1 - sum(S.yC * S.yC)) / maximum(d_out - 1, 1), 1)\n    dC = 1 + cC * pc * xx\n    uC = (pc / dC) * eC\n    S.WC = keep * (S.WC + outer(uC, S.x_prev))\n    S.bC = keep * (S.bC + uC)\n    pc = where(keep, pc - cC * pc * pc / dC, p0)\n    # switch times: confirmed after 5 steps; learn the dwell time Pd\n    S.a = (S.a + 1) * (1 - g)\n    tau = where(same, tau + 1, 0)\n    cs = (abs(tau - 5) < 0.5) * (1 - dot(g, S.cf))\n    dw = S.t - 5 - tcl\n    hit = (abs(dw - Pd) < where(is_class, 5.5, 2.5)) * (Pd > 10)\n    kap = where(cs, hit * (kap + 1), kap)\n    Pd = where(cs, sum(S.cf) * where(hit, Pd + (dw - Pd) / (kap + 1), dw), Pd)\n    tcl = where(cs, S.t - 5, tcl)\n    S.cf = where(cs, g, S.cf)\n    # transition to the next step\n    nx = S.t + 1 - tcl\n    bump = (Pd > 10) * exp(-square((nx + where(is_class, 2, 0) - Pd) / where(is_class, 3, 0.7)))\n    hz = hb + bump * where(is_class, 0.04 + 0.12 * (kap > 0), 0.4 + 0.5 * (kap > 0))\n    oth = (S.a < 999) * (1 - g)\n    sh = hz / (sum(oth) + 1)\n    w = w * (1 - hz) + oth * sh\n    w0 = w0 * (1 - hz) + sh\n    # predict\n    YB = push(push(push(push(push(zeros(5, d_out), S.W5 @ x), S.W4 @ x), S.W3 @ x), S.W2 @ x), S.W1 @ x) + S.B\n    S.dy = S.WA @ x + S.bA - g @ YB\n    Y = YB + outer(g, S.dy)\n    S.Px = rho * (S.P @ x + S.p)\n    x2 = dot(x, x) + 1\n    vk = where(g, dot(x, S.Px) + rho * (dot(S.p, x) + q), x2 * S.pi)\n    S.v = 1 + vk\n    EY = exp(clip(Y / outer(sqrt(1 + 0.39 * vk), ones(d_out)), -30, 30))\n    S.PR = where(is_class, EY / outer(EY @ ones(d_out), ones(d_out)), Y)\n    yC = S.WC @ x + S.bC\n    S.yC = where(is_class, softmax(yC / sqrt(1 + 0.39 * pc * x2)), yC)\n    S.l = w\n    S.g = g\n    S.sA = q * E1 + rho * E2 + w0 * E3 + pc * E4 + lq * E5\n    S.sB = V2 * E1 + s2 * E2 + hv * E3 + sh * E4\n    S.sC = tau * E1 + tcl * E2 + Pd * E3 + kap * E4\n    S.kR = (1 - is_class) * kap * ones(1)\n    S.kC = is_class * kap * ones(1)\n    S.fiR = (1 - is_class) * 1000 * phi * ones(1)\n    S.fiC = is_class * 1000 * phi * ones(1)\n    S.x_prev = x\n    S.t += 1\n    return w @ S.PR + w0 * S.yC\n",
+  "res": {
+   "ok": true,
+   "by_family": {
+    "drift/class": {
+     "program": 0.734,
+     "baseline": 0.6847,
+     "diff": 0.0493,
+     "ci95": [
+      0.0423,
+      0.0559
+     ],
+     "curve_program": [
+      0.7367,
+      0.7372,
+      0.7262,
+      0.7358
+     ],
+     "curve_baseline": [
+      0.6894,
+      0.6836,
+      0.6819,
+      0.6839
+     ],
+     "failed_streams": 0,
+     "streams": 32
+    },
+    "drift/reg": {
+     "program": 0.7785,
+     "baseline": 0.5596,
+     "diff": 0.2189,
+     "ci95": [
+      0.2044,
+      0.2339
+     ],
+     "curve_program": [
+      0.7477,
+      0.7834,
+      0.8004,
+      0.7824
+     ],
+     "curve_baseline": [
+      0.4929,
+      0.5688,
+      0.6036,
+      0.573
+     ],
+     "failed_streams": 0,
+     "streams": 32
+    },
+    "recurring/class": {
+     "program": 0.7358,
+     "baseline": 0.5875,
+     "diff": 0.1482,
+     "ci95": [
+      0.1402,
+      0.1566
+     ],
+     "curve_program": [
+      0.6322,
+      0.7397,
+      0.7659,
+      0.8053
+     ],
+     "curve_baseline": [
+      0.5637,
+      0.5927,
+      0.5856,
+      0.6081
+     ],
+     "failed_streams": 0,
+     "streams": 32
+    },
+    "recurring/reg": {
+     "program": 0.816,
+     "baseline": 0.4013,
+     "diff": 0.4146,
+     "ci95": [
+      0.3948,
+      0.4368
+     ],
+     "curve_program": [
+      0.7156,
+      0.8474,
+      0.8537,
+      0.8472
+     ],
+     "curve_baseline": [
+      0.325,
+      0.3921,
+      0.4435,
+      0.4447
+     ],
+     "failed_streams": 0,
+     "streams": 32
+    }
+   },
+   "overall": {
+    "diff": 0.2078,
+    "ci95": [
+     0.2008,
+     0.2149
+    ],
+    "program": 0.766,
+    "baseline": 0.5583
+   },
+   "state_mean_abs": {
+    "P": 0.0395,
+    "p": 0.0161,
+    "Px": 0.1119,
+    "x_prev": 0.7757,
+    "WA": 0.4522,
+    "bA": 0.7182,
+    "dy": 0.1198,
+    "WC": 0.0749,
+    "bC": 0.0994,
+    "yC": 0.1748,
+    "W1": 0.3925,
+    "W2": 0.3745,
+    "W3": 0.4181,
+    "W4": 0.3457,
+    "W5": 0.2924,
+    "B": 0.598,
+    "PR": 0.482,
+    "l": 0.1936,
+    "g": 0.2,
+    "a": 316.4594,
+    "pi": 0.2881,
+    "v": 4.2521,
+    "cf": 0.2,
+    "idx": 3.0,
+    "sA": 3037.678,
+    "sB": 0.1945,
+    "sC": 178.2453,
+    "t": 800.0,
+    "kR": 0.5625,
+    "kC": 0.3906,
+    "fiR": 9.8391,
+    "fiC": 7.6983
+   },
+   "resources": {
+    "at": {
+     "d_in": 16,
+     "d_out": 4
+    },
+    "state_floats": 863,
+    "state_cap": 1364,
+    "step_cost": 4557,
+    "step_cost_cap": 5844
+   },
+   "cached": false,
+   "charged": true,
+   "seconds": 18.51,
+   "evaluations_left": 13,
+   "checks_left": 38
+  },
+  "by_seed": {
+   "4242": 0.1898336448105666,
+   "101": 0.20152129553311066,
+   "202": 0.20110031552104257,
+   "303": 0.19256307965478053,
+   "404": 0.18573129872916516
+  },
+  "fresh_mean": 0.19522899735952473,
+  "fresh_kind": {
+   "basis/class": 0.107,
+   "basis/reg": 0.253,
+   "drift/class": 0.065,
+   "drift/reg": 0.258,
+   "recurring/class": 0.126,
+   "recurring/reg": 0.356
+  }
+ },
+ {
+  "model": "anthropic/claude-opus-5-6",
+  "effort": "max",
+  "epoch": 5,
+  "reward": 0.2088,
+  "program": "\"\"\"Stable covariance update; diagnostics on jump size and on the switching schedule.\"\"\"\nK = 5\nLAMR = 0.97\nLAMC = 0.98\nHZ = 0.01\nPR = 6.0\nPC = 12.0\nKAP = 0.32\n\nSTATE = {\n    \"P\": (d_in, d_in), \"q\": (d_in,), \"r\": (1,),\n    \"W\": (K * d_out, d_in), \"b\": (K * d_out,),\n    \"R\": (K * d_out, d_out), \"G\": (K, K * d_out),\n    \"m\": (K * d_out,), \"a\": (K,), \"al\": (K,), \"act\": (K,), \"n\": (K,),\n    \"kx\": (d_in,), \"lx\": (d_in,), \"kb\": (1,), \"t\": (1,),\n    \"V\": (1,), \"ss\": (1,), \"ns\": (1,),\n    \"s2_r\": (1,), \"tl\": (1,), \"fr\": (K,),\n    \"cc\": (1,), \"cp\": (1,), \"cq\": (1,), \"ne\": (1,), \"used\": (1,),\n    \"h702\": (1,), \"h705\": (1,), \"h708\": (1,), \"h711\": (1,), \"h714\": (1,),\n}\n\n\ndef init(S):\n    p0 = where(is_class, PC, PR) / d_in\n    S.P = eye(d_in) * p0\n    S.r = ones(1) * p0\n    u = uniform(K * d_out)\n    one = ones(K * d_out)\n    pos = (outer(u, one) > outer(one, u)) @ one\n    w = uniform(K)\n    ok = ones(K)\n    ka = (outer(w, ok) > outer(ok, w)) @ ok\n    lo = outer(ka * d_out, one)\n    pp = outer(ok, pos)\n    S.G = (pp >= lo) * (pp < lo + d_out)\n    o = pos - d_out * vecmat(ka, S.G)\n    z = uniform(d_out)\n    od = ones(d_out)\n    om = (outer(z, od) > outer(od, z)) @ od\n    S.R = abs(outer(o, od) - outer(one, om)) < 0.5\n    S.act = onehot_argmax(w)\n    S.al = 0.9 * S.act + 0.1 / K\n    S.m = where(is_class, 1 / d_out, 0.0) * one\n    S.V = ones(1)\n    S.cc = 10 * ones(1)\n\n\ndef step(S, x, f):\n    on = max(S.t) > 0\n    p0 = where(is_class, PC, PR) / d_in\n    LAM = where(is_class, LAMC, LAMR)\n    # evidence for each slot from the revealed target\n    tf = S.R @ f\n    E = on * (tf - S.m)\n    S.V += on * (mean(f * f) - S.V) / (S.t + 1)\n    s2 = maximum((S.ss + S.V) / (S.ns + 5), 0.01 * S.V)\n    vk = s2 * (1 + S.a)\n    sq = S.G @ (E * E)\n    lg = -0.5 * sq / vk - 0.5 * d_out * log(vk)\n    lc = log(maximum(S.G @ (S.m * tf), 0.001))\n    al = softmax(log(S.al) + on * where(is_class, lc, lg))\n    act = onehot_argmax(al)\n    w = dot(act, al)\n    ch = 1 - dot(act, S.act)\n    ta = vecmat(act, S.G)\n    # diagnostics (reg)\n    reg2 = 2 * (1 - is_class)\n    gap = S.t - S.tl\n    big = ch * (gap >= 20)\n    fresh = dot(act, S.n) <= 0\n    jump = fresh * (1 - (gap >= 84) * (gap < 94))\n    S.fr = where(big, S.act * jump, S.fr)\n    S.ne += reg2 * big * jump\n    S.h702 += reg2 * big * (S.t >= 702) * (S.t < 705)\n    S.h705 += reg2 * big * (S.t >= 705) * (S.t < 708)\n    S.h708 += reg2 * big * (S.t >= 708) * (S.t < 711)\n    S.h711 += reg2 * big * (S.t >= 711) * (S.t < 714)\n    S.h714 += reg2 * big * (S.t >= 714) * (S.t < 717)\n    S.tl = where(big, S.t, S.tl)\n    # RLS / EKF update of the active slot, covariance rescaled on a switch\n    pk = 1 / (S.n + 1 / p0)\n    s = where(ch, dot(act, pk) / dot(S.act, pk), 1.0)\n    hc = (1 - sum(ta * S.m * S.m)) / maximum(d_out - 1, 1)\n    hh = on * where(is_class, hc, 1.0)\n    den = 1 / w + hh * s * dot(S.act, S.a)\n    gx = s * S.kx / den\n    gb = s * S.kb / den\n    ue = ta * E\n    sc = s / LAM\n    S.P = (S.P - outer(hh * gx, S.lx)) * sc\n    S.q = (S.q - hh * gx * S.kb) * sc\n    S.r = (S.r - hh * gb * S.kb) * sc\n    # effective counts, noise level, and recycling of the least trained slot\n    S.n = S.n * (1 - (1 - LAM) * act) + act * hh * w\n    e2 = dot(act, sq) / d_out / (1 + dot(act, S.a))\n    S.ss = 0.98 * S.ss + on * minimum(e2, S.V)\n    S.ns = 0.98 * S.ns + on\n    vic = (min(S.n) > 0) * onehot_argmax(-S.n - 1000000 * act)\n    S.n = S.n * (1 - vic)\n    keep = 1 - vecmat(vic, S.G)\n    S.W = (S.W + outer(ue, gx)) * outer(keep, ones(1))\n    S.b = (S.b + ue * gb) * keep\n    S.al = (1 - HZ) * al * (1 - vic) + HZ / K\n    S.act = act\n    # saturating rules have a gain that falls with |x|^2\n    xs = x / (1 - KAP + KAP * dot(x, x) / d_in)\n    # predict with every slot, mix by posterior weight\n    S.kx = S.P @ xs + S.q\n    S.lx = vecmat(xs, S.P) + S.q\n    S.kb = dot(S.q, xs) + S.r\n    S.a = where(act, dot(xs, S.kx) + S.kb, (dot(xs, xs) + 1) / (S.n + 1 / p0))\n    v = S.W @ xs + S.b\n    ex = exp(clip(v / sqrt(1 + 0.39 * vecmat(S.a, S.G)), -30, 30))\n    S.m = where(is_class, ex / vecmat(S.G @ ex, S.G), v)\n    S.t += 1\n    # diagnostics: how similar is a rule born from a jump to its parent\n    fl = reg2 * (S.t - S.tl >= 40) * (S.t - S.tl < 60) / 20\n    yc = vecmat(ta * (v - S.b), S.R)\n    yp = vecmat(vecmat(S.fr, S.G) * (v - S.b), S.R)\n    S.cc += fl * dot(yc, yp) / S.V / d_out\n    S.cp += fl * dot(yp, yp) / S.V / d_out\n    S.cq += fl * dot(yc, yc) / S.V / d_out * sum(S.fr)\n    S.used = reg2 * sum(S.n > 10) * ones(1)\n    S.s2_r = reg2 * s2 / S.V\n    return vecmat(vecmat(S.al, S.G) * S.m, S.R)\n",
+  "res": {
+   "ok": true,
+   "by_family": {
+    "drift/class": {
+     "program": 0.7343,
+     "baseline": 0.6847,
+     "diff": 0.0496,
+     "ci95": [
+      0.0418,
+      0.0567
+     ],
+     "curve_program": [
+      0.7366,
+      0.7319,
+      0.7358,
+      0.7331
+     ],
+     "curve_baseline": [
+      0.6894,
+      0.6836,
+      0.6819,
+      0.6839
+     ],
+     "failed_streams": 0,
+     "streams": 32
+    },
+    "drift/reg": {
+     "program": 0.7901,
+     "baseline": 0.5596,
+     "diff": 0.2305,
+     "ci95": [
+      0.2178,
+      0.2437
+     ],
+     "curve_program": [
+      0.761,
+      0.7844,
+      0.82,
+      0.7949
+     ],
+     "curve_baseline": [
+      0.4929,
+      0.5688,
+      0.6036,
+      0.573
+     ],
+     "failed_streams": 0,
+     "streams": 32
+    },
+    "recurring/class": {
+     "program": 0.7317,
+     "baseline": 0.5875,
+     "diff": 0.1442,
+     "ci95": [
+      0.1353,
+      0.1525
+     ],
+     "curve_program": [
+      0.6325,
+      0.738,
+      0.7628,
+      0.7936
+     ],
+     "curve_baseline": [
+      0.5637,
+      0.5927,
+      0.5856,
+      0.6081
+     ],
+     "failed_streams": 0,
+     "streams": 32
+    },
+    "recurring/reg": {
+     "program": 0.8123,
+     "baseline": 0.4013,
+     "diff": 0.4109,
+     "ci95": [
+      0.3912,
+      0.4324
+     ],
+     "curve_program": [
+      0.6885,
+      0.8457,
+      0.8566,
+      0.8583
+     ],
+     "curve_baseline": [
+      0.325,
+      0.3921,
+      0.4435,
+      0.4447
+     ],
+     "failed_streams": 0,
+     "streams": 32
+    }
+   },
+   "overall": {
+    "diff": 0.2088,
+    "ci95": [
+     0.2021,
+     0.2159
+    ],
+    "program": 0.7671,
+    "baseline": 0.5583
+   },
+   "state_mean_abs": {
+    "P": 0.0261,
+    "q": 0.0176,
+    "r": 0.1396,
+    "W": 0.3211,
+    "b": 0.5166,
+    "R": 0.5208,
+    "G": 0.2,
+    "m": 0.467,
+    "a": 3.4335,
+    "al": 0.2,
+    "act": 0.2,
+    "n": 13.4438,
+    "kx": 0.1209,
+    "lx": 0.1209,
+    "kb": 0.1331,
+    "t": 800.0,
+    "V": 0.8474,
+    "ss": 3.3719,
+    "ns": 50.0,
+    "s2_r": 0.089,
+    "tl": 669.3203,
+    "fr": 0.0422,
+    "cc": 10.0888,
+    "cp": 0.6751,
+    "cq": 0.7365,
+    "ne": 1.2188,
+    "used": 3.5,
+    "h702": 0.0156,
+    "h705": 0.0156,
+    "h708": 0.0,
+    "h711": 0.3906,
+    "h714": 0.0781
+   },
+   "resources": {
+    "at": {
+     "d_in": 16,
+     "d_out": 4
+    },
+    "state_floats": 887,
+    "state_cap": 1364,
+    "step_cost": 4959,
+    "step_cost_cap": 5844
+   },
+   "cached": false,
+   "charged": true,
+   "seconds": 12.8,
+   "evaluations_left": 14,
+   "checks_left": 40
+  },
+  "by_seed": {
+   "4242": 0.18478047641049392,
+   "101": 0.19421249584611627,
+   "202": 0.18638599239457193,
+   "303": 0.18539948249463903,
+   "404": 0.1828224424525221
+  },
+  "fresh_mean": 0.18720510329696233,
+  "fresh_kind": {
+   "basis/class": 0.103,
+   "basis/reg": 0.234,
+   "drift/class": 0.059,
+   "drift/reg": 0.264,
+   "recurring/class": 0.118,
+   "recurring/reg": 0.342
+  }
+ },
+ {
+  "model": "anthropic/claude-opus-5-6",
+  "effort": "max",
+  "epoch": 2,
+  "reward": 0.186,
+  "program": "\"\"\"HMM-gated bank of Bayesian linear experts; eps sweep + parallel gate variants.\"\"\"\n\nK = 5\nH = 0.01\nNU = 8.0\nEPS = 0.0005\n\nSTATE = {\n    \"Q\": (d_in, d_in), \"r\": (1,), \"tq\": (1,), \"pb\": (1,), \"v\": (d_in,), \"qk\": (K,),\n    \"M\": (d_in, K * d_out), \"B\": (K * d_out,), \"Y\": (K * d_out,),\n    \"p\": (K,), \"V\": (K,), \"pi\": (K,), \"s\": (K,), \"s2\": (1,),\n    \"G\": (K, K * d_out), \"T\": (K * d_out, d_out),\n    \"x_prev\": (d_in,),\n    \"pa\": (K,), \"pc\": (K,), \"pd\": (K,),\n    \"z_r0\": (1,), \"z_ra\": (1,), \"z_rc\": (1,), \"z_rd\": (1,),\n    \"z_c0\": (1,), \"z_ca\": (1,), \"z_cc\": (1,), \"z_cd\": (1,),\n    \"z_nsw_reg\": (1,), \"z_nsw_cls\": (1,),\n}\n\n\ndef init(S):\n    A = push(eye(K * d_out), zeros(K * d_out))\n    L = eye(K * d_out) + A\n    A = A @ A\n    L = L @ (eye(K * d_out) + A)\n    A = A @ A\n    L = L @ (eye(K * d_out) + A)\n    A = A @ A\n    L = L @ (eye(K * d_out) + A)\n    A = A @ A\n    L = L @ (eye(K * d_out) + A)\n    i = L @ ones(K * d_out) - 1.0\n    A = push(eye(K), zeros(K))\n    L = eye(K) + A\n    A = A @ A\n    L = L @ (eye(K) + A)\n    A = A @ A\n    L = L @ (eye(K) + A)\n    k = L @ ones(K) - 1.0\n    A = push(eye(d_out), zeros(d_out))\n    L = eye(d_out) + A\n    A = A @ A\n    L = L @ (eye(d_out) + A)\n    A = A @ A\n    L = L @ (eye(d_out) + A)\n    j = L @ ones(d_out) - 1.0\n    lo = outer(k * d_out, ones(K * d_out))\n    ii = outer(ones(K), i)\n    S.G = (ii > lo - 0.5) * (ii < lo + d_out - 0.5)\n    within = i - d_out * (k @ S.G)\n    S.T = abs(outer(within, ones(d_out)) - outer(ones(K * d_out), j)) < 0.5\n    S.s = k < 0.5\n    S.pi = 0.02 + 0.9 * S.s\n    S.pa = S.pi\n    S.pc = S.pi\n    S.pd = S.pi\n    p0 = where(is_class, 6.0, 10.0) / d_in\n    S.p = p0 * ones(K)\n    S.r = p0 * ones(1)\n    S.pb = 0.3 * d_in * p0 * ones(1)\n    S.qk = 0.3 * d_in * p0 * ones(K)\n    S.s2 = 0.1 * ones(1)\n\n\ndef step(S, x, f):\n    p0 = where(is_class, 6.0, 10.0) / d_in\n    cb = 0.3 * d_in\n    a = 1.0 - EPS\n    reg = 1.0 - is_class\n    xp = S.x_prev\n    ok = dot(xp, xp) > 0.0\n\n    # evidence of every expert on the sample that was just revealed\n    Tf = S.T @ f\n    E = Tf - S.Y\n    sq = S.G @ (E * E)\n    vk = 1.0 + S.qk\n    maha = sq / (S.s2 * vk)\n    lab = S.G @ (S.Y * Tf)\n    llr = -0.5 * (d_out * log(vk) + (NU + d_out) * log(1.0 + maha / NU))\n    ll = ok * where(is_class, log(0.95 * lab + 0.05 / d_out), llr)\n    prior = (1.0 - H) * S.pi + H / K\n    post = softmax(log(prior) + ll)\n    act = onehot_argmax(post)\n    stay = dot(act, S.s)\n    mA = act @ S.G\n    EA = mA * E\n\n    # logs: gate variants on the same experts\n    y0 = (S.Y * (prior @ S.G)) @ S.T\n    pra = 0.97 * S.pa + 0.03 / K\n    ya = (S.Y * (pra @ S.G)) @ S.T\n    S.pa = softmax(log(pra) + ll)\n    prc = 0.997 * S.pc + 0.003 / K\n    yc = (S.Y * (prc @ S.G)) @ S.T\n    S.pc = softmax(log(prc) + ll)\n    prd = 0.99 * S.pd + 0.01 / K\n    yd = (S.Y * (prd @ S.G)) @ S.T\n    lld = -0.5 * (d_out * log(vk) + (3.0 + d_out) * log(1.0 + maha / 3.0))\n    S.pd = softmax(log(prd) + ok * where(is_class, log(0.85 * lab + 0.15 / d_out), lld))\n    S.z_r0 += reg * dot(f - y0, f - y0) / d_out\n    S.z_ra += reg * dot(f - ya, f - ya) / d_out\n    S.z_rc += reg * dot(f - yc, f - yc) / d_out\n    S.z_rd += reg * dot(f - yd, f - yd) / d_out\n    S.z_c0 += is_class * dot(onehot_argmax(y0), f)\n    S.z_ca += is_class * dot(onehot_argmax(ya), f)\n    S.z_cc += is_class * dot(onehot_argmax(yc), f)\n    S.z_cd += is_class * dot(onehot_argmax(yd), f)\n    S.z_nsw_reg += reg * (1.0 - stay)\n    S.z_nsw_cls += is_class * (1.0 - stay)\n\n    # Bayesian update of the active expert (covariance P = r I + Q)\n    r = where(stay, S.r, dot(act, S.p))\n    pb = where(stay, S.pb, cb * r)\n    v = where(stay, S.v, r * xp)\n    q = dot(act, S.qk)\n    kap2 = 1.0 / (1.0 + 0.785 * q)\n    h = (1.0 - dot(mA * S.Y, S.Y)) / maximum(d_out - 1.0, 1.0)\n    gain = ok * where(is_class, sqrt(kap2), 1.0 / (1.0 + q))\n    curv = ok * where(is_class, kap2 * h, 1.0 / (1.0 + q))\n    u = v * sqrt(a * curv)\n    S.Q = (stay * a) * S.Q - outer(u, u)\n    S.tq = stay * a * S.tq - dot(u, u)\n    S.r = a * r + EPS * p0\n    S.pb = a * (pb - curv * pb * pb) + EPS * cb * p0\n    p = where(act, S.r + S.tq / d_in, S.p)\n    z = dot(act, sq) / (d_out * (1.0 + q))\n    S.s2 += reg * 0.03 * ok * (minimum(z, 5.0 * S.s2) - S.s2) / (1.0 + q)\n\n    # recycle slots: short-lived losers are wiped; keep one fresh slot once all are used\n    V = 0.998 * S.V + act\n    imm = (1.0 - act) * (V < 10.0)\n    vic = (min(V) >= 10.0) * onehot_argmax(-V - 1000000.0 * act)\n    clr = maximum(imm, vic)\n    keep = 1.0 - clr @ S.G\n    S.M = S.M * keep + outer(gain * v, EA)\n    S.B = S.B * keep + gain * pb * EA\n    S.p = where(clr, p0, p)\n    S.V = V * (1.0 - clr)\n\n    # predict with the posterior mixture\n    S.v = S.Q @ x + S.r * x\n    S.qk = where(act, dot(x, S.v) + S.pb, S.p * (dot(x, x) + cb))\n    Z = x @ S.M + S.B\n    ez = exp(clip(Z * (sqrt(1.0 / (1.0 + 0.785 * S.qk)) @ S.G), -20.0, 20.0))\n    S.Y = where(is_class, ez / ((S.G @ ez) @ S.G), Z)\n    y = (S.Y * (((1.0 - H) * post + H / K) @ S.G)) @ S.T\n    S.pi = post\n    S.s = act\n    S.x_prev = x\n    return y\n",
+  "res": {
+   "ok": true,
+   "by_family": {
+    "drift/class": {
+     "program": 0.7161,
+     "baseline": 0.6847,
+     "diff": 0.0314,
+     "ci95": [
+      0.0228,
+      0.0388
+     ],
+     "curve_program": [
+      0.7369,
+      0.7142,
+      0.7111,
+      0.702
+     ],
+     "curve_baseline": [
+      0.6894,
+      0.6836,
+      0.6819,
+      0.6839
+     ],
+     "failed_streams": 0,
+     "streams": 32
+    },
+    "drift/reg": {
+     "program": 0.7606,
+     "baseline": 0.5596,
+     "diff": 0.2011,
+     "ci95": [
+      0.1862,
+      0.2159
+     ],
+     "curve_program": [
+      0.7327,
+      0.7658,
+      0.7828,
+      0.7612
+     ],
+     "curve_baseline": [
+      0.4929,
+      0.5688,
+      0.6036,
+      0.573
+     ],
+     "failed_streams": 0,
+     "streams": 32
+    },
+    "recurring/class": {
+     "program": 0.7086,
+     "baseline": 0.5875,
+     "diff": 0.121,
+     "ci95": [
+      0.1103,
+      0.1317
+     ],
+     "curve_program": [
+      0.6094,
+      0.7098,
+      0.7378,
+      0.7772
+     ],
+     "curve_baseline": [
+      0.5637,
+      0.5927,
+      0.5856,
+      0.6081
+     ],
+     "failed_streams": 0,
+     "streams": 32
+    },
+    "recurring/reg": {
+     "program": 0.7919,
+     "baseline": 0.4013,
+     "diff": 0.3906,
+     "ci95": [
+      0.3711,
+      0.4115
+     ],
+     "curve_program": [
+      0.6483,
+      0.8214,
+      0.8468,
+      0.8513
+     ],
+     "curve_baseline": [
+      0.325,
+      0.3921,
+      0.4435,
+      0.4447
+     ],
+     "failed_streams": 0,
+     "streams": 32
+    }
+   },
+   "overall": {
+    "diff": 0.186,
+    "ci95": [
+     0.1789,
+     0.1935
+    ],
+    "program": 0.7443,
+    "baseline": 0.5583
+   },
+   "state_mean_abs": {
+    "Q": 0.0361,
+    "r": 0.3816,
+    "tq": 3.4413,
+    "pb": 0.1013,
+    "v": 0.0469,
+    "qk": 3.958,
+    "M": 0.2432,
+    "B": 0.4581,
+    "Y": 0.4365,
+    "p": 0.2949,
+    "V": 78.8109,
+    "pi": 0.2,
+    "s": 0.2,
+    "s2": 0.1146,
+    "G": 0.2,
+    "T": 0.5208,
+    "x_prev": 0.7757,
+    "pa": 0.2,
+    "pc": 0.2,
+    "pd": 0.2,
+    "z_r0": 110.6623,
+    "z_ra": 110.8321,
+    "z_rc": 111.8011,
+    "z_rd": 112.9793,
+    "z_c0": 284.5469,
+    "z_ca": 284.9141,
+    "z_cc": 283.9922,
+    "z_cd": 283.8047,
+    "z_nsw_reg": 5.3594,
+    "z_nsw_cls": 9.4453
+   },
+   "resources": {
+    "at": {
+     "d_in": 16,
+     "d_out": 4
+    },
+    "state_floats": 882,
+    "state_cap": 1364,
+    "step_cost": 5171,
+    "step_cost_cap": 5844
+   },
+   "cached": false,
+   "charged": true,
+   "seconds": 14.99,
+   "evaluations_left": 13,
+   "checks_left": 40
+  },
+  "by_seed": {
+   "4242": 0.1811079187623,
+   "101": 0.19033737371412057,
+   "202": 0.193513295548445,
+   "303": 0.18533447687290278,
+   "404": 0.17689971949029287
+  },
+  "fresh_mean": 0.18652121640644032,
+  "fresh_kind": {
+   "basis/class": 0.09,
+   "basis/reg": 0.236,
+   "drift/class": 0.055,
+   "drift/reg": 0.264,
+   "recurring/class": 0.117,
+   "recurring/reg": 0.35
+  }
+ },
+ {
+  "model": "anthropic/claude-opus-5-6",
+  "effort": "max",
+  "epoch": 1,
+  "reward": 0.1884,
+  "program": "\"\"\"v3: robust HMM gating (Student-t / label-noise floor), commit-before-train, RLS + tracking floor.\nShadows: scalar-gain single experts with different floors (reset at every switch).\"\"\"\nR = 5            # rows: 0-3 experts, 4 blank\nHZ = 0.02\nNU = 6.0\nEPS = 0.05\nV0 = 0.1\nPC = 8.0\nFR = 0.05\nFC = 1.1\nF1R = 0.02\nF2R = 0.06\nF3R = 0.18\nF1C = 0.35\nF2C = 1.1\nF3C = 3.3\nPCS = 25.0\n\nSTATE = {\n    \"x\": (d_in,), \"y\": (d_out,), \"z\": (R,),\n    \"A1\": (d_out, d_in), \"A2\": (d_out, d_in), \"A3\": (d_out, d_in), \"A4\": (d_out, d_in),\n    \"B\": (R, d_out), \"Y\": (R, d_out),\n    \"PP\": (d_in, d_in), \"Px\": (d_in,), \"sv\": (R,),\n    \"P\": (R,), \"w\": (R,), \"u\": (R,), \"rk\": (R,),\n    \"S1\": (d_out, d_in), \"S2\": (d_out, d_in), \"S3\": (d_out, d_in), \"ps\": (R,), \"acc\": (R, R),\n    \"md\": (1,), \"s1d\": (1,), \"s2d\": (1,), \"s3d\": (1,), \"mr\": (1,), \"nfl\": (1,),\n    \"cal1\": (1,), \"cal2\": (1,), \"cal3\": (1,), \"se_r\": (1,), \"se_d\": (1,),\n}\n\n\ndef init(S):\n    Z = push(eye(R), zeros(R))\n    Z2 = Z @ Z\n    L = (eye(R) + Z) @ (eye(R) + Z2) @ (eye(R) + Z2 @ Z2)\n    S.rk = L @ ones(R) - 1.0\n    e0 = S.rk < 0.5\n    S.P = ones(R) * where(is_class, PC, 1.3) / d_in\n    S.ps = ones(R) * where(is_class, PCS, 1.3) / d_in\n    S.w = e0 * 1.0\n    S.u = where(S.rk > 3.5, 2.0, e0)\n    S.PP = eye(d_in)\n    S.z = V0 * e0 + 1.4 * (abs(S.rk - 1.0) < 0.5)\n\n\ndef step(S, x, f):\n    one = ones(d_out)\n    e0 = S.rk < 0.5\n    e1 = abs(S.rk - 1.0) < 0.5\n    e2 = abs(S.rk - 2.0) < 0.5\n    e3 = abs(S.rk - 3.0) < 0.5\n    e4 = S.rk > 3.5\n    v = dot(S.z, e0)\n    vf = dot(S.z, e1)\n    age = dot(S.z, e2) + 1.0\n    rc = dot(S.z, e3)\n    nr = dot(S.z, e4)\n    xx = dot(S.x, S.x)\n    go = xx > 0.0\n    pi = where(is_class, PC, maximum(vf - v, 0.2 * vf)) / d_in\n    fl = where(is_class, FC, FR) / (d_in * square(1.0 + nr))\n    iv = where(is_class, 1.0, 1.0 / v)\n    hs = 1.0 / maximum(d_out - 1.0, 1.0)\n    old = (S.u > 0.995) * (1.0 - e4)\n\n    # ---- evidence of every hypothesis for the revealed target\n    s = where(e4, vf, S.sv + v)\n    ez = exp(S.Y * outer(1.0 / sqrt(1.0 + 0.39 * S.sv), one))\n    qm = (ez @ f) / (ez @ one)\n    m = square(f - S.Y) @ one\n    l = where(is_class, log((1.0 - EPS) * qm + EPS / d_out),\n              -0.5 * (d_out * log(s) + (NU + d_out) * log(1.0 + m / (NU * s))))\n    z = S.w * exp(l - max(l))\n    r = z / (sum(z) + 0.000000001)\n    r0 = dot(r, e4)\n    t = r0 > 0.5                              # blank wins -> recycle the LRU expert\n    c = t * onehot_argmax(-S.u)\n    r = r * (1.0 - t * e4) + c * r0\n    act = onehot_argmax(r * (1.0 - e4))\n    ra = dot(act, r)\n    ch = 1.0 - dot(act, old)\n    sw = maximum(ch, t)\n\n    # ---- robust Kalman update of the active expert\n    p = where(c, pi, S.P)\n    pj = dot(act, p)\n    pb = where(sw, pj, dot(S.P, e4))\n    hx = where(sw, S.x, S.Px)\n    sg = pb * dot(S.x, hx) + fl * xx + pj + fl\n    bo = old @ S.B\n    ym = old @ S.Y\n    ya = (act @ S.Y) * (1.0 - t)\n    qa = softmax(ya)\n    g = f - where(is_class, qa, ya)\n    nis = dot(g, g) / (d_out * (v + sg))\n    qy = (1.0 - EPS) * dot(qa, f)\n    om = where(is_class, qy / (qy + EPS / d_out), minimum(1.0, (NU + d_out) / (NU + d_out * nis)))\n    a = maximum(t, clip(3.0 * ra - 2.0, 0.0, 1.0)) * go * om\n    H = where(is_class, hs * (1.0 - dot(qa, qa)), iv)\n    den = a / (1.0 + a * H * sg)\n    k = (pb * hx + fl * S.x) * den\n    gi = g * iv\n    S.A1 = S.A1 * (1.0 - dot(c, e0)) + outer(gi * dot(act, e0), k)\n    S.A2 = S.A2 * (1.0 - dot(c, e1)) + outer(gi * dot(act, e1), k)\n    S.A3 = S.A3 * (1.0 - dot(c, e2)) + outer(gi * dot(act, e2), k)\n    S.A4 = S.A4 * (1.0 - dot(c, e3)) + outer(gi * dot(act, e3), k)\n    S.B = S.B * outer(1.0 - c, one) + outer(act, gi * ((pj + fl) * den))\n    S.PP = where(sw, eye(d_in), S.PP) - outer(hx * (H * pb * den), hx)\n    S.P = where(e4, pb, maximum(p - act * (H * den * pb * pb * dot(hx, hx) / d_in), 0.000001))\n    rc = where(ch, (1.0 - t) * (dot(act, S.u) < 0.75), rc)\n    S.u = where(e4, 2.0, maximum(0.99 * S.u, act))\n    w = ((1.0 - HZ) * r + 0.2 * HZ) * maximum(S.u > 0.000001, e4)\n    S.w = w / sum(w)\n    pn = dot(act, S.P)\n\n    # ---- logs of the last prediction\n    cl = is_class\n    rg = 1.0 - is_class\n    pm = exp(S.y)\n    hit = dot(onehot_argmax(S.y), f)\n    cf = max(pm)\n    S.cal1 += cl * (cf > 0.97) * (20000.0 * hit + 1.0)\n    S.cal2 += cl * (cf > 0.9) * (cf <= 0.97) * (20000.0 * hit + 1.0)\n    S.cal3 += cl * (cf > 0.7) * (cf <= 0.9) * (20000.0 * hit + 1.0)\n    y1 = S.S1 @ S.x + bo\n    y2 = S.S2 @ S.x + bo\n    y3 = S.S3 @ S.x + bo\n    j0 = where(is_class, 1000.0 * dot(onehot_argmax(ym), f), 0.0125 * dot(f - ym, f - ym) / d_out)\n    j1 = where(is_class, 1000.0 * dot(onehot_argmax(y1), f), 0.0125 * dot(f - y1, f - y1) / d_out)\n    j2 = where(is_class, 1000.0 * dot(onehot_argmax(y2), f), 0.0125 * dot(f - y2, f - y2) / d_out)\n    j3 = where(is_class, 1000.0 * dot(onehot_argmax(y3), f), 0.0125 * dot(f - y3, f - y3) / d_out)\n    ok = rg * (age > 3.5) * (pj < 0.1 * pi) * (1.0 - ch)\n    S.acc += outer(e0, j0 * e0 + j1 * e1 + j2 * e2 + j3 * e3) + outer(e1, ok * e0 + ok * dot(f - ym, f - ym) / d_out * e1)\n    a0 = e0 @ S.acc\n    a1 = e1 @ S.acc\n    isr = nr > 1.5\n    S.md = ones(1) * (1.0 - isr) * dot(a0, e0)\n    S.s1d = ones(1) * (1.0 - isr) * dot(a0, e1)\n    S.s2d = ones(1) * (1.0 - isr) * dot(a0, e2)\n    S.s3d = ones(1) * (1.0 - isr) * dot(a0, e3)\n    S.mr = ones(1) * isr * dot(a0, e0)\n    S.nfl = ones(1) * (1.0 - isr) * (1000.0 * cl + rg)\n    S.se_r = ones(1) * isr * 10.0 * dot(a1, e1) / (dot(a1, e0) + 1.0)\n    S.se_d = ones(1) * (1.0 - isr) * 10.0 * dot(a1, e1) / (dot(a1, e0) + 1.0)\n\n    # ---- shadows\n    n = xx + 1.0\n    p0s = where(is_class, PCS, maximum(vf - v, 0.2 * vf)) / d_in\n    pv = where(sw, p0s, S.ps)\n    fs = (where(is_class, F1C, F1R) * e0 + where(is_class, F2C, F2R) * e1 + where(is_class, F3C, F3R) * e2) / d_in\n    pe = pv + fs\n    q1 = softmax(y1 * (1.0 - sw))\n    q2 = softmax(y2 * (1.0 - sw))\n    q3 = softmax(y3 * (1.0 - sw))\n    Hv = where(is_class, hs * (1.0 - dot(q1, q1) * e0 - dot(q2, q2) * e1 - dot(q3, q3) * e2), iv)\n    dv = go / (1.0 + Hv * pe * n)\n    kv = pe * dv * iv\n    S.S1 = where(sw, 0.0, S.S1) + outer((f - where(is_class, q1, y1 * (1.0 - sw))) * dot(kv, e0), S.x)\n    S.S2 = where(sw, 0.0, S.S2) + outer((f - where(is_class, q2, y2 * (1.0 - sw))) * dot(kv, e1), S.x)\n    S.S3 = where(sw, 0.0, S.S3) + outer((f - where(is_class, q3, y3 * (1.0 - sw))) * dot(kv, e2), S.x)\n    S.ps = pv * (1.0 - Hv * dv * pv * xx / d_in)\n\n    # ---- noise level, scale, stream type\n    rho = v / (v + sg)\n    v = clip(v * (1.0 + 0.04 * rho * (1.04 * minimum(nis, 5.0) - 1.0) * (1.0 - sw) * (ra > 0.9) * go), 0.005, 1.0)\n    vf = vf + 0.01 * go * (dot(f, f) / d_out - vf)\n    age = where(ch, 0.0, age)\n    nr = nr + rc * (abs(age - 10.0) < 0.5)\n    S.z = v * e0 + vf * e1 + age * e2 + rc * e3 + nr * e4\n\n    # ---- predict\n    fl = where(is_class, FC, FR) / (d_in * square(1.0 + nr))\n    nn = dot(x, x) + 1.0\n    S.Px = S.PP @ x\n    S.sv = where(act, pb * dot(x, S.Px) + pn, S.P * nn) + fl * nn\n    Y = push(S.Y, zeros(d_out))\n    Y = push(Y, S.A4 @ x)\n    Y = push(Y, S.A3 @ x)\n    Y = push(Y, S.A2 @ x)\n    Y = push(Y, S.A1 @ x)\n    S.Y = Y + S.B\n    ez = exp(S.Y * outer(1.0 / sqrt(1.0 + 0.39 * S.sv), one))\n    S.y = where(is_class, log(S.w @ (ez / outer(ez @ one, one)) + 0.000001), S.w @ S.Y)\n    S.x = x\n    return S.y\n",
+  "res": {
+   "ok": true,
+   "by_family": {
+    "drift/class": {
+     "program": 0.7161,
+     "baseline": 0.6847,
+     "diff": 0.0314,
+     "ci95": [
+      0.0196,
+      0.0421
+     ],
+     "curve_program": [
+      0.7286,
+      0.7186,
+      0.717,
+      0.7
+     ],
+     "curve_baseline": [
+      0.6894,
+      0.6836,
+      0.6819,
+      0.6839
+     ],
+     "failed_streams": 0,
+     "streams": 32
+    },
+    "drift/reg": {
+     "program": 0.747,
+     "baseline": 0.5596,
+     "diff": 0.1874,
+     "ci95": [
+      0.1705,
+      0.2041
+     ],
+     "curve_program": [
+      0.7235,
+      0.7552,
+      0.7623,
+      0.7469
+     ],
+     "curve_baseline": [
+      0.4929,
+      0.5688,
+      0.6036,
+      0.573
+     ],
+     "failed_streams": 0,
+     "streams": 32
+    },
+    "recurring/class": {
+     "program": 0.7245,
+     "baseline": 0.5875,
+     "diff": 0.137,
+     "ci95": [
+      0.1223,
+      0.1499
+     ],
+     "curve_program": [
+      0.6186,
+      0.7255,
+      0.755,
+      0.7989
+     ],
+     "curve_baseline": [
+      0.5637,
+      0.5927,
+      0.5856,
+      0.6081
+     ],
+     "failed_streams": 0,
+     "streams": 32
+    },
+    "recurring/reg": {
+     "program": 0.7994,
+     "baseline": 0.4013,
+     "diff": 0.398,
+     "ci95": [
+      0.3788,
+      0.4182
+     ],
+     "curve_program": [
+      0.6659,
+      0.8215,
+      0.8502,
+      0.8598
+     ],
+     "curve_baseline": [
+      0.325,
+      0.3921,
+      0.4435,
+      0.4447
+     ],
+     "failed_streams": 0,
+     "streams": 32
+    }
+   },
+   "overall": {
+    "diff": 0.1884,
+    "ci95": [
+     0.1804,
+     0.1963
+    ],
+    "program": 0.7467,
+    "baseline": 0.5583
+   },
+   "state_mean_abs": {
+    "x": 0.7757,
+    "y": 1.3614,
+    "z": 24.9704,
+    "A1": 0.3666,
+    "A2": 0.3542,
+    "A3": 0.3291,
+    "A4": 0.1616,
+    "B": 0.3973,
+    "Y": 0.8478,
+    "PP": 0.0523,
+    "Px": 0.3371,
+    "sv": 1.5031,
+    "P": 0.1156,
+    "w": 0.2,
+    "u": 0.7263,
+    "rk": 2.0,
+    "S1": 0.4608,
+    "S2": 0.5043,
+    "S3": 0.6537,
+    "ps": 0.1054,
+    "acc": 42252.7104,
+    "md": 138938.4582,
+    "s1d": 134047.8602,
+    "s2d": 133258.7954,
+    "s3d": 128922.8814,
+    "mr": 148164.5849,
+    "nfl": 242.4375,
+    "cal1": 354393.6562,
+    "cal2": 1012865.7812,
+    "cal3": 1865734.4766,
+    "se_r": 0.3273,
+    "se_d": 0.633
+   },
+   "resources": {
+    "at": {
+     "d_in": 16,
+     "d_out": 4
+    },
+    "state_floats": 851,
+    "state_cap": 1364,
+    "step_cost": 5269,
+    "step_cost_cap": 5844
+   },
+   "cached": false,
+   "charged": true,
+   "seconds": 25.66,
+   "evaluations_left": 16,
+   "checks_left": 37
+  },
+  "by_seed": {
+   "4242": 0.16777633329681793,
+   "101": 0.17348410988724502,
+   "202": 0.1855705673672111,
+   "303": 0.17294838485097314,
+   "404": 0.1691818740162278
+  },
+  "fresh_mean": 0.17529623403041428,
+  "fresh_kind": {
+   "basis/class": 0.092,
+   "basis/reg": 0.239,
+   "drift/class": 0.04,
+   "drift/reg": 0.22,
+   "recurring/class": 0.106,
+   "recurring/reg": 0.345
+  }
+ },
+ {
+  "model": "anthropic/claude-opus-5-6",
+  "effort": "max",
+  "epoch": 4,
+  "reward": 0.2083,
+  "program": "K = 4\nAL = 0.997\nSA = 0.9985\nHF = 0.006\nHS = 0.003\nTH = 3.0\nCL = 7.0\nR0 = 15\nSR = 1.04\nBR = 0.35\nLG = 12.0\nBG = 3.0\n\nSTATE = {\n    \"x_prev\": (d_in,),\n    \"M\": (d_in, d_in), \"c\": (d_in,), \"Pu\": (d_in,), \"W\": (d_out, d_in), \"b\": (d_out,), \"yA\": (d_out,),\n    \"W1\": (d_out, d_in), \"W2\": (d_out, d_in), \"W3\": (d_out, d_in), \"W4\": (d_out, d_in),\n    \"SB\": (K, d_out), \"SY\": (K, d_out),\n    \"os\": (K,), \"pk\": (K,), \"act\": (K,), \"age\": (K,),\n    \"MB\": (d_in, d_in), \"cB\": (d_in,), \"WB\": (d_out, d_in), \"bB\": (d_out,), \"yB\": (d_out,),\n    \"sc\": (11,), \"sf\": (d_out,),\n    \"rB\": (1,), \"aB\": (1,), \"nFr\": (1,), \"nSr\": (1,), \"l1\": (1,), \"l2\": (1,), \"l3\": (1,), \"l4\": (1,),\n}\n\n\ndef init(S):\n    V0 = where(is_class, LG, SR) / d_in\n    B0 = where(is_class, BG, BR)\n    S.pk = V0 * ones(K)\n    S.age = 1000 * ones(K)\n    r = ones(11)\n    i0 = onehot_argmax(r)\n    r = r - i0\n    i1 = onehot_argmax(r)\n    r = r - i1\n    i2 = onehot_argmax(r)\n    r = r - i2\n    i3 = onehot_argmax(r)\n    r = r - i3\n    i4 = onehot_argmax(r)\n    r = r - i4\n    i5 = onehot_argmax(r)\n    r = r - i5\n    i6 = onehot_argmax(r)\n    S.sc = B0 * i0 + 0.11 * i1 + V0 * i4 + V0 * i5 + B0 * i6\n\n\ndef step(S, x, f):\n    reg = 1 - is_class\n    r = ones(11)\n    i0 = onehot_argmax(r)\n    r = r - i0\n    i1 = onehot_argmax(r)\n    r = r - i1\n    i2 = onehot_argmax(r)\n    r = r - i2\n    i3 = onehot_argmax(r)\n    r = r - i3\n    i4 = onehot_argmax(r)\n    r = r - i4\n    i5 = onehot_argmax(r)\n    r = r - i5\n    i6 = onehot_argmax(r)\n    r = r - i6\n    i7 = onehot_argmax(r)\n    r = r - i7\n    i8 = onehot_argmax(r)\n    r = r - i8\n    i9 = onehot_argmax(r)\n    i10 = r - i9\n    v = dot(S.sc, i0)\n    sig = dot(S.sc, i1)\n    of = dot(S.sc, i2)\n    run = dot(S.sc, i3)\n    ph = dot(S.sc, i4)\n    p0 = dot(S.sc, i5)\n    vB = dot(S.sc, i6)\n    oB = dot(S.sc, i7)\n    n = dot(S.sc, i8)\n    sff = dot(S.sc, i9)\n    sseB = dot(S.sc, i10)\n    r = ones(K)\n    j1 = onehot_argmax(r)\n    r = r - j1\n    j2 = onehot_argmax(r)\n    r = r - j2\n    j3 = onehot_argmax(r)\n    j4 = r - j3\n    od = ones(d_out)\n\n    u = S.x_prev\n    uu = dot(u, u)\n    valid = uu > 0\n    V0 = where(is_class, LG, SR) / d_in\n    B0 = where(is_class, BG, BR)\n    dof = d_out - is_class\n    fc = f * valid\n    ff = dot(fc, fc)\n\n    # diagnostics: where is the regression loss\n    zz = fc - (S.yA + S.os @ S.SY) / (1 + of + sum(S.os))\n    zz = reg * dot(zz, zz)\n\n    # likelihood of staying, of a fresh rule, and of each stored rule\n    cb = (dot(S.c, u) + v) * valid\n    q = dot(u, S.Pu) + cb\n    e1 = fc - S.yA\n    s1 = sig + q\n    pA = softmax(S.yA / sqrt(1 + 0.39 * q))\n    lA = where(is_class, 0 - log(dot(pA, f) + 0.001), 0.5 * (dot(e1, e1) / s1 + dof * log(s1)))\n    s0 = sig + V0 * uu + B0\n    l0 = where(is_class, log(d_out), 0.5 * (ff / s0 + dof * log(s0)))\n    qS = S.pk * (uu + 1)\n    Z = outer(1 / sqrt(1 + 0.39 * qS), od) * S.SY\n    sS = sig + qS\n    lS = where(is_class, log(exp(Z) @ od) - Z @ f, 0.5 * (square(S.SY - fc) @ od / sS + dof * log(sS)))\n    of = (of + HF) * exp(clip(lA - l0, -CL, CL)) * valid\n    os = (S.os + HS) * exp(clip(lA - lS, -CL, CL)) * (1 - S.act) * (S.pk < 0.9 * V0) * valid\n    mx = max(os)\n    best = maximum(mx, of) + 0.000000001\n    sw = (of + sum(os) > TH) * valid\n    swS = sw * (mx > of)\n    swF = sw - swS\n    rs = swS * onehot_argmax(os)\n    keep = 1 - sw\n\n    stale = zz > 8 * dof * s1\n    S.l1 += zz * (1 - stale) * (run < 15)\n    S.l2 += zz * (1 - stale) * (run >= 15) * (run < 50)\n    S.l3 += zz * (1 - stale) * (run >= 50)\n    S.l4 += zz * stale\n\n    # switch\n    pr = dot(rs, S.pk)\n    y0 = keep * S.yA + rs @ S.SY\n    p0 = keep * p0 + swF * V0 + pr\n    v = keep * v + swF * B0 + pr\n    Pu = where(sw, p0 * u, S.Pu)\n    cb = where(sw, v, cb) * valid\n    W = keep * S.W\n    W = where(dot(rs, j1), S.W1, W)\n    W = where(dot(rs, j2), S.W2, W)\n    W = where(dot(rs, j3), S.W3, W)\n    W = where(dot(rs, j4), S.W4, W)\n    b = keep * S.b + rs @ S.SB\n    # Bayesian update\n    q = dot(u, Pu) + cb\n    kap = 1 / sqrt(1 + 0.39 * q)\n    p = softmax(kap * y0)\n    g = where(is_class, 1, 1 / (sig + q))\n    h = where(is_class, kap * kap * (1 - dot(p, p)) / dof, g)\n    e = where(is_class, kap * (f - p), fc - y0) * valid\n    S.W = SA * W + outer(e, (SA * g) * Pu)\n    S.b = SA * (b + (g * cb) * e)\n    S.M = (AL * keep) * S.M + outer(Pu, (AL * h) * Pu)\n    S.c = AL * (keep * S.c - (h * cb) * Pu)\n    rq = dot(u, Pu) / (uu + 0.001)\n    ph = where(sw, p0, ph + 0.15 * (rq - ph))\n    v = AL * (v - h * cb * cb) + (1 - AL) * B0\n    p0 = AL * p0 + (1 - AL) * V0\n    sigA = sig\n    nu = dot(e, e) * sig / (dof * (sig + q))\n    sig = where(is_class, sig, sig + 0.02 * valid * keep * (minimum(nu, 4 * sig) - sig))\n    # slot bookkeeping\n    nr = where(sw, 1 / best, 1)\n    os = (os + sw * S.act) * nr * (1 - rs)\n    of = of * nr * (1 - swF)\n    run = (run + 1) * keep\n    act = where(sw, rs, S.act)\n    calm = of + sum(os) < 0.3\n    al = (1 - sum(act)) * calm * (run >= R0)\n    act = act + al * onehot_argmax(S.age)\n    wr = act * calm\n    S.age = (S.age + 1) * (1 - act)\n    S.W1 = where(dot(wr, j1), S.W, S.W1)\n    S.W2 = where(dot(wr, j2), S.W, S.W2)\n    S.W3 = where(dot(wr, j3), S.W, S.W3)\n    S.W4 = where(dot(wr, j4), S.W, S.W4)\n    S.SB = where(outer(wr, od), outer(ones(K), S.b), S.SB)\n    S.pk = where(wr, ph, S.pk)\n    S.act = act\n    S.os = os\n\n    # B: same filter without memory\n    PuB = V0 * u - S.MB @ u + S.cB\n    cbB = (dot(S.cB, u) + vB) * valid\n    qB = dot(u, PuB) + cbB\n    pB = softmax(S.yB / sqrt(1 + 0.39 * qB))\n    e1 = fc - S.yB\n    sB = sigA + qB\n    LB = where(is_class, 0 - log(dot(pB, f) + 0.000001) - log(d_out), 0.5 * (dot(e1, e1) / sB + dof * log(sB)) - l0)\n    e2 = fc - S.yB / (1 + oB)\n    oB = (oB + 0.0143) * exp(clip(LB, -CL, CL)) * valid\n    dB = oB > TH\n    kB = 1 - dB\n    PuB = where(dB, V0 * u, PuB)\n    cbB = where(dB, B0 * valid, cbB)\n    qB = dot(u, PuB) + cbB\n    kap = 1 / sqrt(1 + 0.39 * qB)\n    yb = kB * S.yB\n    pB = softmax(kap * yb)\n    gB = where(is_class, 1, 1 / (sigA + qB))\n    hB = where(is_class, kap * kap * (1 - dot(pB, pB)) / dof, gB)\n    eB = where(is_class, kap * (f - pB), fc - yb) * valid\n    S.aB += is_class * dot(onehot_argmax(S.yB), f)\n    S.WB = (SA * kB) * S.WB + outer(eB, (SA * gB) * PuB)\n    S.bB = SA * (kB * S.bB + eB * (gB * cbB))\n    S.MB = (AL * kB) * S.MB + outer(PuB, (AL * hB) * PuB)\n    S.cB = AL * (kB * S.cB - PuB * (hB * cbB))\n    vB = AL * (where(dB, B0, vB) - hB * cbB * cbB) + (1 - AL) * B0\n    oB = oB * kB\n\n    # diagnostics\n    n = n + valid\n    sff = sff + ff\n    sseB = sseB + dot(e2, e2)\n    S.sf += fc\n    sst = sff - dot(S.sf, S.sf) / (n + 0.001) + 0.001\n    S.rB = reg * (3 - sseB / sst) * ones(1)\n    S.nFr += reg * swF\n    S.nSr += reg * swS\n    S.sc = v * i0 + sig * i1 + of * i2 + run * i3 + ph * i4 + p0 * i5 + vB * i6 + oB * i7 + n * i8 + sff * i9 + sseB * i10\n\n    # predict\n    yA = S.W @ x + S.b\n    Px = p0 * x - S.M @ x + S.c\n    qx = dot(x, Px) + dot(S.c, x) + v\n    SY = S.SB + outer(j1, S.W1 @ x) + outer(j2, S.W2 @ x) + outer(j3, S.W3 @ x) + outer(j4, S.W4 @ x)\n    E = exp(outer(1 / sqrt(1 + 0.39 * S.pk * (dot(x, x) + 1)), od) * SY)\n    PS = where(is_class, E / outer(E @ od, od), SY)\n    PA = where(is_class, softmax(yA / sqrt(1 + 0.39 * qx)), yA)\n    S.yB = S.WB @ x + S.bB\n    S.yA = yA\n    S.SY = SY\n    S.Pu = Px\n    S.x_prev = x\n    return (PA + os @ PS) / (1 + of + sum(os))\n",
+  "res": {
+   "ok": true,
+   "by_family": {
+    "drift/class": {
+     "program": 0.7436,
+     "baseline": 0.6847,
+     "diff": 0.0589,
+     "ci95": [
+      0.0514,
+      0.0654
+     ],
+     "curve_program": [
+      0.7459,
+      0.7473,
+      0.7412,
+      0.74
+     ],
+     "curve_baseline": [
+      0.6894,
+      0.6836,
+      0.6819,
+      0.6839
+     ],
+     "failed_streams": 0,
+     "streams": 32
+    },
+    "drift/reg": {
+     "program": 0.7896,
+     "baseline": 0.5596,
+     "diff": 0.23,
+     "ci95": [
+      0.2174,
+      0.2435
+     ],
+     "curve_program": [
+      0.7661,
+      0.7987,
+      0.8118,
+      0.7817
+     ],
+     "curve_baseline": [
+      0.4929,
+      0.5688,
+      0.6036,
+      0.573
+     ],
+     "failed_streams": 0,
+     "streams": 32
+    },
+    "recurring/class": {
+     "program": 0.7421,
+     "baseline": 0.5875,
+     "diff": 0.1545,
+     "ci95": [
+      0.1457,
+      0.1635
+     ],
+     "curve_program": [
+      0.6489,
+      0.7505,
+      0.7689,
+      0.8
+     ],
+     "curve_baseline": [
+      0.5637,
+      0.5927,
+      0.5856,
+      0.6081
+     ],
+     "failed_streams": 0,
+     "streams": 32
+    },
+    "recurring/reg": {
+     "program": 0.791,
+     "baseline": 0.4013,
+     "diff": 0.3897,
+     "ci95": [
+      0.3707,
+      0.4099
+     ],
+     "curve_program": [
+      0.7009,
+      0.8158,
+      0.8259,
+      0.8215
+     ],
+     "curve_baseline": [
+      0.325,
+      0.3921,
+      0.4435,
+      0.4447
+     ],
+     "failed_streams": 0,
+     "streams": 32
+    }
+   },
+   "overall": {
+    "diff": 0.2083,
+    "ci95": [
+     0.2017,
+     0.2152
+    ],
+    "program": 0.7666,
+    "baseline": 0.5583
+   },
+   "state_mean_abs": {
+    "x_prev": 0.7757,
+    "M": 0.0338,
+    "c": 0.0108,
+    "Pu": 0.0918,
+    "W": 0.4344,
+    "b": 0.7326,
+    "yA": 1.5052,
+    "W1": 0.4362,
+    "W2": 0.4374,
+    "W3": 0.4187,
+    "W4": 0.1541,
+    "SB": 0.6322,
+    "SY": 1.2866,
+    "os": 0.0049,
+    "pk": 0.208,
+    "act": 0.248,
+    "age": 422.6113,
+    "MB": 0.0591,
+    "cB": 0.0139,
+    "WB": 0.4152,
+    "bB": 0.7306,
+    "yB": 1.4797,
+    "sc": 917.9487,
+    "sf": 212.521,
+    "rB": 1.3765,
+    "aB": 280.6172,
+    "nFr": 2.7656,
+    "nSr": 2.5234,
+    "l1": 41.2682,
+    "l2": 33.184,
+    "l3": 58.8233,
+    "l4": 24.0213
+   },
+   "resources": {
+    "at": {
+     "d_in": 16,
+     "d_out": 4
+    },
+    "state_floats": 1047,
+    "state_cap": 1364,
+    "step_cost": 5765,
+    "step_cost_cap": 5844
+   },
+   "cached": false,
+   "charged": true,
+   "seconds": 44.92,
+   "evaluations_left": 15,
+   "checks_left": 44
+  },
+  "by_seed": {
+   "4242": 0.043507966242124135,
+   "101": 0.056821266254278066,
+   "202": 0.055780506594562324,
+   "303": 0.054841055304780326,
+   "404": 0.04017824856234512
+  },
+  "fresh_mean": 0.05190526917899146,
+  "fresh_kind": {
+   "basis/class": -0.172,
+   "basis/reg": 0.233,
+   "drift/class": -0.21,
+   "drift/reg": 0.276,
+   "recurring/class": -0.158,
+   "recurring/reg": 0.332
+  }
+ }
+]

@@ -1,0 +1,213 @@
+M1C = 2.0
+M2C = 0.5
+M3C = 0.12
+M1R = 3.0
+M2R = 0.8
+M3R = 0.2
+BETA = 0.9
+BETAL = 0.97
+MARGIN = 0.8
+ALPHA = 0.05
+CTHC = 4.0
+CTHR = 6.0
+GMAX = 50.0
+KSC = 6.0
+KLC = 0.0
+KSR = 4.0
+KLR = 10.0
+Z0C = 1.0
+Z0R = 1.0
+PROB = 0.85
+BIG = 1000000.0
+TINY = 0.000000000001
+
+STATE = {
+    "Wa": (d_out, d_in),
+    "ba": (d_out,),
+    "la": (1,),
+    "La": (1,),
+    "Wm": (d_out, d_in),
+    "bm": (d_out,),
+    "lm": (1,),
+    "Lm": (1,),
+    "Ws": (d_out, d_in),
+    "bs": (d_out,),
+    "ls": (1,),
+    "Ls": (1,),
+    "W1": (d_out, d_in),
+    "b1": (d_out,),
+    "l1": (1,),
+    "g1": (1,),
+    "W2": (d_out, d_in),
+    "b2": (d_out,),
+    "l2": (1,),
+    "g2": (1,),
+    "W3": (d_out, d_in),
+    "b3": (d_out,),
+    "l3": (1,),
+    "g3": (1,),
+    "W4": (d_out, d_in),
+    "b4": (d_out,),
+    "l4": (1,),
+    "g4": (1,),
+    "g0": (1,),
+    "v": (d_in,),
+    "s2": (1,),
+    "x_prev": (d_in,),
+}
+
+
+def init(S):
+    S.v = ones(d_in)
+    S.s2 = ones(1)
+    S.b1 = ones(d_out) * is_class / d_out
+    S.b2 = ones(d_out) * is_class / d_out
+    S.b3 = ones(d_out) * is_class / d_out
+    S.b4 = ones(d_out) * is_class / d_out
+
+
+def step(S, x, f):
+    xp = S.x_prev
+    ic = is_class
+    ir = 1 - is_class
+    nf = ic * (1 - f)
+    pf = 1 - nf
+    cap = 1 + ir * BIG
+    cth = ic * CTHC + ir * CTHR
+    ya = S.Wa @ xp + S.ba
+    ym = S.Wm @ xp + S.bm
+    ys = S.Ws @ xp + S.bs
+    v0 = f * 0 + ic / d_out
+    v1 = S.W1 @ xp + S.b1
+    v2 = S.W2 @ xp + S.b2
+    v3 = S.W3 @ xp + S.b3
+    v4 = S.W4 @ xp + S.b4
+    ea = pf * (f - minimum(ya, cap)) - nf * relu(ya)
+    em = pf * (f - minimum(ym, cap)) - nf * relu(ym)
+    es = pf * (f - minimum(ys, cap)) - nf * relu(ys)
+    e0 = pf * (f - minimum(v0, cap)) - nf * relu(v0)
+    e1 = pf * (f - minimum(v1, cap)) - nf * relu(v1)
+    e2 = pf * (f - minimum(v2, cap)) - nf * relu(v2)
+    e3 = pf * (f - minimum(v3, cap)) - nf * relu(v3)
+    e4 = pf * (f - minimum(v4, cap)) - nf * relu(v4)
+    qa = dot(ea, ea)
+    qm = dot(em, em)
+    qs = dot(es, es)
+    q0 = dot(e0, e0)
+    q1 = dot(e1, e1)
+    q2 = dot(e2, e2)
+    q3 = dot(e3, e3)
+    q4 = dot(e4, e4)
+    S.la = BETA * S.la + (1 - BETA) * qa
+    S.lm = BETA * S.lm + (1 - BETA) * qm
+    S.ls = BETA * S.ls + (1 - BETA) * qs
+    S.La = BETAL * S.La + (1 - BETAL) * qa
+    S.Lm = BETAL * S.Lm + (1 - BETAL) * qm
+    S.Ls = BETAL * S.Ls + (1 - BETAL) * qs
+    S.l1 = BETA * S.l1 + (1 - BETA) * q1
+    S.l2 = BETA * S.l2 + (1 - BETA) * q2
+    S.l3 = BETA * S.l3 + (1 - BETA) * q3
+    S.l4 = BETA * S.l4 + (1 - BETA) * q4
+    ksh = ic * KSC + ir * KSR
+    klg = ic * KLC + ir * KLR
+    lmin0 = minimum(S.la, minimum(S.lm, S.ls))
+    Lmin0 = minimum(S.La, minimum(S.Lm, S.Ls))
+    qsel = (qa * (S.la <= lmin0) + qm * (S.lm <= lmin0) + qs * (S.ls <= lmin0)) / ((S.la <= lmin0) + (S.lm <= lmin0) + (S.ls <= lmin0))
+    S.s2 = 0.97 * S.s2 + 0.03 * qsel
+    inv = 1 / (S.s2 + TINY)
+    S.g0 = (ic * Z0C + ir * Z0R) * clip(S.g0 + (qsel - q0) * inv, 0, GMAX)
+    S.g1 = clip(S.g1 + (qsel - q1) * inv, 0, GMAX)
+    S.g2 = clip(S.g2 + (qsel - q2) * inv, 0, GMAX)
+    S.g3 = clip(S.g3 + (qsel - q3) * inv, 0, GMAX)
+    S.g4 = clip(S.g4 + (qsel - q4) * inv, 0, GMAX)
+    gm = maximum(maximum(maximum(S.g1, S.g2), maximum(S.g3, S.g4)), S.g0)
+    hit = gm > cth
+    k0 = S.g0 >= gm
+    k1 = S.g1 >= gm
+    k2 = S.g2 >= gm
+    k3 = S.g3 >= gm
+    k4 = S.g4 >= gm
+    hn = hit / (k0 + k1 + k2 + k3 + k4)
+    h0 = hn * k0
+    h1 = hn * k1
+    h2 = hn * k2
+    h3 = hn * k3
+    h4 = hn * k4
+    k = xp / (S.v + 0.000001)
+    q = dot(xp, k) + 1
+    S.v = 0.99 * S.v + 0.01 * xp * xp
+    dd = d_in + 1
+    ra = dd / (ic * M1C + ir * M1R) + q
+    rm = dd / (ic * M2C + ir * M2R) + q
+    rs = dd / (ic * M3C + ir * M3R) + q
+    S.Wa += outer(ea, k / ra)
+    S.ba += ea / ra
+    S.Wm += outer(em, k / rm)
+    S.bm += em / rm
+    S.Ws += outer(es, k / rs)
+    S.bs += es / rs
+    c1 = S.l1 * 1.01
+    c2 = S.l2 * 1.02
+    c3 = S.l3 * 1.03
+    c4 = S.l4 * 1.04
+    ms = minimum(minimum(c1, c2), minimum(c3, c4))
+    okp = ALPHA * (1 - hit) * (gm < 0.5 * cth) * (qsel < 4 * S.s2)
+    a1 = okp * (c1 <= ms)
+    a2 = okp * (c2 <= ms)
+    a3 = okp * (c3 <= ms)
+    a4 = okp * (c4 <= ms)
+    li0 = ksh / (lmin0 + TINY)
+    Li0 = klg / (Lmin0 + TINY)
+    ua0 = exp((lmin0 - S.la) * li0 + (Lmin0 - S.La) * Li0)
+    um0 = exp((lmin0 - S.lm) * li0 + (Lmin0 - S.Lm) * Li0)
+    us0 = exp((lmin0 - S.ls) * li0 + (Lmin0 - S.Ls) * Li0)
+    un0 = ua0 + um0 + us0 + TINY
+    WT = (ua0 / un0) * S.Wa + (um0 / un0) * S.Wm + (us0 / un0) * S.Ws
+    bT = (ua0 / un0) * S.ba + (um0 / un0) * S.bm + (us0 / un0) * S.bs
+    WH = h1 * S.W1 + h2 * S.W2 + h3 * S.W3 + h4 * S.W4
+    bH = h0 * v0 + h1 * S.b1 + h2 * S.b2 + h3 * S.b3 + h4 * S.b4
+    S.W1 += a1 * (WT - S.W1)
+    S.b1 += a1 * (bT - S.b1)
+    S.W2 += a2 * (WT - S.W2)
+    S.b2 += a2 * (bT - S.b2)
+    S.W3 += a3 * (WT - S.W3)
+    S.b3 += a3 * (bT - S.b3)
+    S.W4 += a4 * (WT - S.W4)
+    S.b4 += a4 * (bT - S.b4)
+    TG = WT + hit * (WH - WT)
+    bG = bT + hit * (bH - bT)
+    ltg = lmin0 + hit * (PROB * lmin0 - lmin0)
+    ka = lmin0 < MARGIN * S.la
+    km = lmin0 < MARGIN * S.lm
+    ks = maximum(hit, lmin0 < MARGIN * S.ls)
+    S.Wa += ka * (WT - S.Wa)
+    S.ba += ka * (bT - S.ba)
+    S.la += ka * (lmin0 - S.la)
+    S.La += ka * (Lmin0 - S.La)
+    S.Wm += km * (WT - S.Wm)
+    S.bm += km * (bT - S.bm)
+    S.lm += km * (lmin0 - S.lm)
+    S.Lm += km * (Lmin0 - S.Lm)
+    S.Ws += ks * (TG - S.Ws)
+    S.bs += ks * (bG - S.bs)
+    S.ls += ks * (ltg - S.ls)
+    S.Ls += ks * (Lmin0 - S.Ls)
+    S.l1 += h1 * (S.s2 - S.l1)
+    S.l2 += h2 * (S.s2 - S.l2)
+    S.l3 += h3 * (S.s2 - S.l3)
+    S.l4 += h4 * (S.s2 - S.l4)
+    S.g0 *= 1 - hit
+    S.g1 *= 1 - hit
+    S.g2 *= 1 - hit
+    S.g3 *= 1 - hit
+    S.g4 *= 1 - hit
+    lmin = minimum(S.la, minimum(S.lm, S.ls))
+    Lmin = minimum(S.La, minimum(S.Lm, S.Ls))
+    li = ksh / (lmin + TINY)
+    Li = klg / (Lmin + TINY)
+    ua = exp((lmin - S.la) * li + (Lmin - S.La) * Li)
+    um = exp((lmin - S.lm) * li + (Lmin - S.Lm) * Li)
+    us = exp((lmin - S.ls) * li + (Lmin - S.Ls) * Li)
+    un = ua + um + us + TINY
+    S.x_prev = x
+    return (ua / un) * (S.Wa @ x + S.ba) + (um / un) * (S.Wm @ x + S.bm) + (us / un) * (S.Ws @ x + S.bs)

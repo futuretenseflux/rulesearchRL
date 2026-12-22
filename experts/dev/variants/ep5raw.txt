@@ -1,0 +1,125 @@
+"""Stable covariance update; diagnostics on jump size and on the switching schedule."""
+K = 5
+LAMR = 0.97
+LAMC = 0.98
+HZ = 0.01
+PR = 6.0
+PC = 12.0
+KAP = 0.32
+
+STATE = {
+    "P": (d_in, d_in), "q": (d_in,), "r": (1,),
+    "W": (K * d_out, d_in), "b": (K * d_out,),
+    "R": (K * d_out, d_out), "G": (K, K * d_out),
+    "m": (K * d_out,), "a": (K,), "al": (K,), "act": (K,), "n": (K,),
+    "kx": (d_in,), "lx": (d_in,), "kb": (1,), "t": (1,),
+    "V": (1,), "ss": (1,), "ns": (1,),
+    "s2_r": (1,), "tl": (1,), "fr": (K,),
+    "cc": (1,), "cp": (1,), "cq": (1,), "ne": (1,), "used": (1,),
+    "h702": (1,), "h705": (1,), "h708": (1,), "h711": (1,), "h714": (1,),
+}
+
+
+def init(S):
+    p0 = where(is_class, PC, PR) / d_in
+    S.P = eye(d_in) * p0
+    S.r = ones(1) * p0
+    u = uniform(K * d_out)
+    one = ones(K * d_out)
+    pos = (outer(u, one) > outer(one, u)) @ one
+    w = uniform(K)
+    ok = ones(K)
+    ka = (outer(w, ok) > outer(ok, w)) @ ok
+    lo = outer(ka * d_out, one)
+    pp = outer(ok, pos)
+    S.G = (pp >= lo) * (pp < lo + d_out)
+    o = pos - d_out * vecmat(ka, S.G)
+    z = uniform(d_out)
+    od = ones(d_out)
+    om = (outer(z, od) > outer(od, z)) @ od
+    S.R = abs(outer(o, od) - outer(one, om)) < 0.5
+    S.act = onehot_argmax(w)
+    S.al = 0.9 * S.act + 0.1 / K
+    S.m = where(is_class, 1 / d_out, 0.0) * one
+    S.V = ones(1)
+    S.cc = 10 * ones(1)
+
+
+def step(S, x, f):
+    on = max(S.t) > 0
+    p0 = where(is_class, PC, PR) / d_in
+    LAM = where(is_class, LAMC, LAMR)
+    # evidence for each slot from the revealed target
+    tf = S.R @ f
+    E = on * (tf - S.m)
+    S.V += on * (mean(f * f) - S.V) / (S.t + 1)
+    s2 = maximum((S.ss + S.V) / (S.ns + 5), 0.01 * S.V)
+    vk = s2 * (1 + S.a)
+    sq = S.G @ (E * E)
+    lg = -0.5 * sq / vk - 0.5 * d_out * log(vk)
+    lc = log(maximum(S.G @ (S.m * tf), 0.001))
+    al = softmax(log(S.al) + on * where(is_class, lc, lg))
+    act = onehot_argmax(al)
+    w = dot(act, al)
+    ch = 1 - dot(act, S.act)
+    ta = vecmat(act, S.G)
+    # diagnostics (reg)
+    reg2 = 2 * (1 - is_class)
+    gap = S.t - S.tl
+    big = ch * (gap >= 20)
+    fresh = dot(act, S.n) <= 0
+    jump = fresh * (1 - (gap >= 84) * (gap < 94))
+    S.fr = where(big, S.act * jump, S.fr)
+    S.ne += reg2 * big * jump
+    S.h702 += reg2 * big * (S.t >= 702) * (S.t < 705)
+    S.h705 += reg2 * big * (S.t >= 705) * (S.t < 708)
+    S.h708 += reg2 * big * (S.t >= 708) * (S.t < 711)
+    S.h711 += reg2 * big * (S.t >= 711) * (S.t < 714)
+    S.h714 += reg2 * big * (S.t >= 714) * (S.t < 717)
+    S.tl = where(big, S.t, S.tl)
+    # RLS / EKF update of the active slot, covariance rescaled on a switch
+    pk = 1 / (S.n + 1 / p0)
+    s = where(ch, dot(act, pk) / dot(S.act, pk), 1.0)
+    hc = (1 - sum(ta * S.m * S.m)) / maximum(d_out - 1, 1)
+    hh = on * where(is_class, hc, 1.0)
+    den = 1 / w + hh * s * dot(S.act, S.a)
+    gx = s * S.kx / den
+    gb = s * S.kb / den
+    ue = ta * E
+    sc = s / LAM
+    S.P = (S.P - outer(hh * gx, S.lx)) * sc
+    S.q = (S.q - hh * gx * S.kb) * sc
+    S.r = (S.r - hh * gb * S.kb) * sc
+    # effective counts, noise level, and recycling of the least trained slot
+    S.n = S.n * (1 - (1 - LAM) * act) + act * hh * w
+    e2 = dot(act, sq) / d_out / (1 + dot(act, S.a))
+    S.ss = 0.98 * S.ss + on * minimum(e2, S.V)
+    S.ns = 0.98 * S.ns + on
+    vic = (min(S.n) > 0) * onehot_argmax(-S.n - 1000000 * act)
+    S.n = S.n * (1 - vic)
+    keep = 1 - vecmat(vic, S.G)
+    S.W = (S.W + outer(ue, gx)) * outer(keep, ones(1))
+    S.b = (S.b + ue * gb) * keep
+    S.al = (1 - HZ) * al * (1 - vic) + HZ / K
+    S.act = act
+    # saturating rules have a gain that falls with |x|^2
+    xs = x / (1 - KAP + KAP * dot(x, x) / d_in)
+    # predict with every slot, mix by posterior weight
+    S.kx = S.P @ xs + S.q
+    S.lx = vecmat(xs, S.P) + S.q
+    S.kb = dot(S.q, xs) + S.r
+    S.a = where(act, dot(xs, S.kx) + S.kb, (dot(xs, xs) + 1) / (S.n + 1 / p0))
+    v = S.W @ xs + S.b
+    ex = exp(clip(v / sqrt(1 + 0.39 * vecmat(S.a, S.G)), -30, 30))
+    S.m = where(is_class, ex / vecmat(S.G @ ex, S.G), v)
+    S.t += 1
+    # diagnostics: how similar is a rule born from a jump to its parent
+    fl = reg2 * (S.t - S.tl >= 40) * (S.t - S.tl < 60) / 20
+    yc = vecmat(ta * (v - S.b), S.R)
+    yp = vecmat(vecmat(S.fr, S.G) * (v - S.b), S.R)
+    S.cc += fl * dot(yc, yp) / S.V / d_out
+    S.cp += fl * dot(yp, yp) / S.V / d_out
+    S.cq += fl * dot(yc, yc) / S.V / d_out * sum(S.fr)
+    S.used = reg2 * sum(S.n > 10) * ones(1)
+    S.s2_r = reg2 * s2 / S.V
+    return vecmat(vecmat(S.al, S.G) * S.m, S.R)

@@ -1,0 +1,177 @@
+"""v7: working expert + 5 archived experts + candidate expert, period-aware switching."""
+
+P0C = 16.0
+HBR = 0.008
+HBC = 0.012
+GAM = 0.1
+EPS = 0.02
+ETA = 0.1
+
+STATE = {
+    "M": (d_in, d_in), "p": (d_in,), "Px": (d_in,), "x_prev": (d_in,),
+    "WA": (d_out, d_in), "bA": (d_out,), "dy": (d_out,),
+    "WC": (d_out, d_in), "bC": (d_out,), "yC": (d_out,),
+    "W1": (d_out, d_in), "W2": (d_out, d_in), "W3": (d_out, d_in), "W4": (d_out, d_in), "W5": (d_out, d_in),
+    "B": (5, d_out), "PR": (5, d_out),
+    "l": (5,), "g": (5,), "a": (5,), "pi": (5,), "v": (5,), "cf": (5,), "idx": (5,),
+    "sA": (5,), "sB": (5,), "sC": (5,), "t": (1,),
+}
+
+
+def init(S):
+    D = push(eye(5), zeros(5))
+    c = ones(5)
+    c = ones(5) + D @ c
+    c = ones(5) + D @ c
+    c = ones(5) + D @ c
+    c = ones(5) + D @ c
+    S.idx = c
+    p0 = where(is_class, P0C / d_in, 9 / (d_in + 1))
+    S.sA = (abs(c - 1) < 0.5) + (abs(c - 2) < 0.5) + (abs(c - 3) < 0.5) + p0 * (abs(c - 4) < 0.5) + where(is_class, -4.6, -4.4) * (abs(c - 5) < 0.5)
+    S.sB = (abs(c - 1) < 0.5) + 0.1 * (abs(c - 2) < 0.5) + 0.01 * (abs(c - 4) < 0.5)
+    S.a = 2000 - c
+    S.pi = p0 * ones(5)
+    S.v = ones(5)
+    S.yC = where(is_class, 1 / d_out, 0) * ones(d_out)
+
+
+def step(S, x, f):
+    t2 = S.idx > 1.5
+    t3 = S.idx > 2.5
+    t4 = S.idx > 3.5
+    E5 = S.idx > 4.5
+    E1 = 1 - t2
+    E2 = t2 - t3
+    E3 = t3 - t4
+    E4 = t4 - E5
+    on = S.t > 0
+    q = dot(S.sA, E1)
+    rho = dot(S.sA, E2)
+    l0 = dot(S.sA, E3)
+    pc = dot(S.sA, E4)
+    lq = dot(S.sA, E5)
+    V2 = dot(S.sB, E1)
+    s2 = dot(S.sB, E2)
+    hv = dot(S.sB, E3)
+    sh0 = dot(S.sB, E4)
+    tau = dot(S.sC, E1)
+    tcl = dot(S.sC, E2)
+    Pd = dot(S.sC, E3)
+    kap = dot(S.sC, E4)
+    hb = where(is_class, HBC, HBR)
+    xx = dot(S.x_prev, S.x_prev) + 1
+    f2 = sum(f * f) / d_out
+    V2 = V2 + on * maximum(1 / (S.t + 4), 0.01) * (f2 - V2)
+    p0 = where(is_class, P0C / d_in, clip(V2 / s2 - 1, 1, 50) / (d_in + 1))
+    # evidence for every archived expert and for the candidate
+    E = f - S.PR
+    eC = f - S.yC
+    hd = 0.5 * d_out
+    vr = s2 * S.v
+    vC = s2 * (1 + pc * xx)
+    L0 = where(is_class, log((1 - EPS) * dot(S.yC, f) + EPS / d_out), -hd * (sum(eC * eC) / d_out / vC + log(vC)))
+    L = where(is_class, log((1 - EPS) * (S.PR @ f) + EPS / d_out), -hd * ((E * E) @ ones(d_out) / d_out / vr + log(vr)))
+    m = maximum(L0, max(L))
+    w0 = l0 * exp(L0 - m)
+    w = S.l * exp(L - m)
+    new = on * (w0 > max(w))
+    w = where(new * onehot_argmax(S.a), w0, w)
+    w0 = w0 * (1 - new)
+    z = w0 + sum(w)
+    w = w / z
+    w0 = w0 / z
+    g = on * onehot_argmax(w)
+    same = dot(g, S.g) * (1 - new)
+    pk = where(new, pc, dot(g, S.pi)) + (1 - on)
+    # fetch the active expert (promote the candidate when it wins)
+    g1 = dot(g, E1)
+    g2 = dot(g, E2)
+    g3 = dot(g, E3)
+    g4 = dot(g, E4)
+    g5 = dot(g, E5)
+    WF = where(new, S.WC, where(g1, S.W1, where(g2, S.W2, where(g3, S.W3, where(g4, S.W4, S.W5)))))
+    BO = g @ S.B
+    bF = where(new, S.bC, BO)
+    u = on * where(new, eC, g @ E)
+    pr = f - u
+    c = where(is_class, (1 - sum(pr * pr)) / maximum(d_out - 1, 1), 1)
+    # Bayesian linear update, covariance = rho * [P p; p' q], restarted on a switch
+    rho = where(same, rho, pk)
+    Px = where(same, S.Px, pk * S.x_prev)
+    q = where(same, q, 1)
+    Pb = rho * (same * dot(S.p, S.x_prev) + q)
+    vx = maximum(dot(S.x_prev, Px) + Pb, 0)
+    den = 1 + c * vx
+    r2 = c / (den * rho)
+    rP = sqrt(r2) * Px
+    S.M = same * S.M + outer(rP, rP)
+    S.p = same * S.p - (r2 * Pb) * Px
+    q = q - r2 * Pb * Pb
+    S.WA = where(same, S.WA, WF) + outer(u / den, Px)
+    S.bA = where(same, S.bA, bF) + (Pb / den) * u
+    # lagged archive copy
+    WS = WF + GAM * (S.WA - WF)
+    S.W1 = where(g1, WS, S.W1)
+    S.W2 = where(g2, WS, S.W2)
+    S.W3 = where(g3, WS, S.W3)
+    S.W4 = where(g4, WS, S.W4)
+    S.W5 = where(g5, WS, S.W5)
+    S.B += outer(g, bF + GAM * (S.bA - bF) - BO)
+    # forgetting rate phi: raise it while errors correlate with recent movement
+    h = same * dot(u, S.dy)
+    hv = hv + 0.05 * (h * h - hv)
+    lq = clip(lq + ETA * clip(h / sqrt(hv + 1e-20), -2, 2), -8, log(0.7 / (d_in + 1)))
+    phi = exp(lq)
+    pia = pk - c * pk * pk / (1 + c * xx * pk)
+    gr = minimum(1 + phi, maximum(p0 / pia, 1))
+    rho = rho * gr
+    S.pi = where(g, pia * gr, S.pi)
+    e2 = sum(u * u) / d_out / (1 + vx)
+    s2 = s2 + on * maximum(1 / (S.t + 5), 0.02) * (minimum(e2, 5 * s2) - s2)
+    s2 = maximum(s2, 0.0001 * V2 + 1e-8)
+    # candidate expert: learns from the moment evidence for a change builds up
+    keep = on * (1 - new) * (w0 > minimum(1.8 * sh0, 0.02))
+    cC = where(is_class, (1 - sum(S.yC * S.yC)) / maximum(d_out - 1, 1), 1)
+    dC = 1 + cC * pc * xx
+    uC = (pc / dC) * eC
+    S.WC = keep * (S.WC + outer(uC, S.x_prev))
+    S.bC = keep * (S.bC + uC)
+    pc = where(keep, pc - cC * pc * pc / dC, p0)
+    # switch times: confirmed after 5 steps; learn the dwell time Pd
+    S.a = (S.a + 1) * (1 - g)
+    tau = where(same, tau + 1, 0)
+    cs = (abs(tau - 5) < 0.5) * (1 - dot(g, S.cf))
+    dw = S.t - 5 - tcl
+    hit = (abs(dw - Pd) < where(is_class, 5.5, 2.5)) * (Pd > 10)
+    kap = where(cs, hit * (kap + 1), kap)
+    Pd = where(cs, sum(S.cf) * where(hit, Pd + (dw - Pd) / (kap + 1), dw), Pd)
+    tcl = where(cs, S.t - 5, tcl)
+    S.cf = where(cs, g, S.cf)
+    # transition to the next step
+    nx = S.t + 1 - tcl
+    bump = (Pd > 10) * exp(-square((nx + where(is_class, 2, 0) - Pd) / where(is_class, 3, 0.7)))
+    hz = hb + bump * where(is_class, 0.04 + 0.12 * (kap > 0), 0.4 + 0.5 * (kap > 0))
+    oth = (S.a < 999) * (1 - g)
+    sh = hz / (sum(oth) + 1)
+    w = w * (1 - hz) + oth * sh
+    w0 = w0 * (1 - hz) + sh
+    # predict
+    YB = push(push(push(push(push(zeros(5, d_out), S.W5 @ x), S.W4 @ x), S.W3 @ x), S.W2 @ x), S.W1 @ x) + S.B
+    S.dy = S.WA @ x + S.bA - g @ YB
+    Y = YB + outer(g, S.dy)
+    S.Px = rho * (x - S.M @ x + S.p)
+    x2 = dot(x, x) + 1
+    vk = where(g, maximum(dot(x, S.Px) + rho * (dot(S.p, x) + q), 0), x2 * S.pi)
+    S.v = 1 + vk
+    EY = exp(clip(Y / outer(sqrt(1 + 0.39 * vk), ones(d_out)), -30, 30))
+    S.PR = where(is_class, EY / outer(EY @ ones(d_out), ones(d_out)), Y)
+    yC = S.WC @ x + S.bC
+    S.yC = where(is_class, softmax(yC / sqrt(1 + 0.39 * pc * x2)), yC)
+    S.l = w
+    S.g = g
+    S.sA = q * E1 + rho * E2 + w0 * E3 + pc * E4 + lq * E5
+    S.sB = V2 * E1 + s2 * E2 + hv * E3 + sh * E4
+    S.sC = tau * E1 + tcl * E2 + Pd * E3 + kap * E4
+    S.x_prev = x
+    S.t += 1
+    return w @ S.PR + w0 * S.yC

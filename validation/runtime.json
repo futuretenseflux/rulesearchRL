@@ -1,0 +1,34 @@
+{
+  "plan_schema_version": "1",
+  "reset": {
+    "episode_id": "searchrl-smoke",
+    "seed": 0,
+    "budget": 2
+  },
+  "actions": [
+    {
+      "type": "list_tools"
+    },
+    {
+      "type": "call_tool",
+      "tool_name": "check",
+      "arguments": {
+        "program": "\"\"\"Seed: a two-layer network trained online by SGD, backprop written out by hand.\"\"\"\n\nN = 32        # hidden width\nLR = 0.03     # learning rate\n\nSTATE = {\n    \"W1\": (N, d_in),\n    \"W2\": (d_out, N),\n    \"h\": (N,),\n    \"x_prev\": (d_in,),\n    \"y_prev\": (d_out,),\n}\n\n\ndef init(S):\n    S.W1 = normal(N, d_in) / sqrt(d_in)\n    S.W2 = zeros(d_out, N)\n\n\ndef step(S, x, f):\n    # 1. learn: f is the target for the prediction made on the previous step\n    e = f - S.y_prev\n    dh = (transpose(S.W2) @ e) * (S.h > 0)\n    S.W2 += LR * outer(e, S.h)\n    S.W1 += LR * outer(dh, S.x_prev)\n    # 2. predict\n    S.h = relu(S.W1 @ x)\n    y = S.W2 @ S.h\n    S.x_prev = x\n    S.y_prev = y\n    return y\n"
+      }
+    },
+    {
+      "type": "call_tool",
+      "tool_name": "evaluate",
+      "arguments": {
+        "program": "\"\"\"Seed: a two-layer network trained online by SGD, backprop written out by hand.\"\"\"\n\nN = 32        # hidden width\nLR = 0.03     # learning rate\n\nSTATE = {\n    \"W1\": (N, d_in),\n    \"W2\": (d_out, N),\n    \"h\": (N,),\n    \"x_prev\": (d_in,),\n    \"y_prev\": (d_out,),\n}\n\n\ndef init(S):\n    S.W1 = normal(N, d_in) / sqrt(d_in)\n    S.W2 = zeros(d_out, N)\n\n\ndef step(S, x, f):\n    # 1. learn: f is the target for the prediction made on the previous step\n    e = f - S.y_prev\n    dh = (transpose(S.W2) @ e) * (S.h > 0)\n    S.W2 += LR * outer(e, S.h)\n    S.W1 += LR * outer(dh, S.x_prev)\n    # 2. predict\n    S.h = relu(S.W1 @ x)\n    y = S.W2 @ S.h\n    S.x_prev = x\n    S.y_prev = y\n    return y\n"
+      }
+    },
+    {
+      "type": "call_tool",
+      "tool_name": "submit",
+      "arguments": {
+        "program": "\"\"\"Seed: a two-layer network trained online by SGD, backprop written out by hand.\"\"\"\n\nN = 32        # hidden width\nLR = 0.03     # learning rate\n\nSTATE = {\n    \"W1\": (N, d_in),\n    \"W2\": (d_out, N),\n    \"h\": (N,),\n    \"x_prev\": (d_in,),\n    \"y_prev\": (d_out,),\n}\n\n\ndef init(S):\n    S.W1 = normal(N, d_in) / sqrt(d_in)\n    S.W2 = zeros(d_out, N)\n\n\ndef step(S, x, f):\n    # 1. learn: f is the target for the prediction made on the previous step\n    e = f - S.y_prev\n    dh = (transpose(S.W2) @ e) * (S.h > 0)\n    S.W2 += LR * outer(e, S.h)\n    S.W1 += LR * outer(dh, S.x_prev)\n    # 2. predict\n    S.h = relu(S.W1 @ x)\n    y = S.W2 @ S.h\n    S.x_prev = x\n    S.y_prev = y\n    return y\n"
+      }
+    }
+  ]
+}

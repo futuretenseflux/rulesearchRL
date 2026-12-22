@@ -1,0 +1,237 @@
+K = 4
+AL = 0.997
+SA = 0.9985
+HF = 0.006
+HS = 0.003
+TH = 3.0
+CL = 7.0
+R0 = 15
+SR = 1.04
+BR = 0.35
+LG = 12.0
+BG = 3.0
+
+STATE = {
+    "x_prev": (d_in,),
+    "M": (d_in, d_in), "c": (d_in,), "Pu": (d_in,), "W": (d_out, d_in), "b": (d_out,), "yA": (d_out,),
+    "W1": (d_out, d_in), "W2": (d_out, d_in), "W3": (d_out, d_in), "W4": (d_out, d_in),
+    "SB": (K, d_out), "SY": (K, d_out),
+    "os": (K,), "pk": (K,), "act": (K,), "age": (K,),
+    "MB": (d_in, d_in), "cB": (d_in,), "WB": (d_out, d_in), "bB": (d_out,), "yB": (d_out,),
+    "sc": (11,), "sf": (d_out,),
+    "rB": (1,), "aB": (1,), "nFr": (1,), "nSr": (1,), "l1": (1,), "l2": (1,), "l3": (1,), "l4": (1,),
+}
+
+
+def init(S):
+    V0 = where(is_class, LG, SR) / d_in
+    B0 = where(is_class, BG, BR)
+    S.pk = V0 * ones(K)
+    S.age = 1000 * ones(K)
+    r = ones(11)
+    i0 = onehot_argmax(r)
+    r = r - i0
+    i1 = onehot_argmax(r)
+    r = r - i1
+    i2 = onehot_argmax(r)
+    r = r - i2
+    i3 = onehot_argmax(r)
+    r = r - i3
+    i4 = onehot_argmax(r)
+    r = r - i4
+    i5 = onehot_argmax(r)
+    r = r - i5
+    i6 = onehot_argmax(r)
+    S.sc = B0 * i0 + 0.11 * i1 + V0 * i4 + V0 * i5 + B0 * i6
+
+
+def step(S, x, f):
+    reg = 1 - is_class
+    r = ones(11)
+    i0 = onehot_argmax(r)
+    r = r - i0
+    i1 = onehot_argmax(r)
+    r = r - i1
+    i2 = onehot_argmax(r)
+    r = r - i2
+    i3 = onehot_argmax(r)
+    r = r - i3
+    i4 = onehot_argmax(r)
+    r = r - i4
+    i5 = onehot_argmax(r)
+    r = r - i5
+    i6 = onehot_argmax(r)
+    r = r - i6
+    i7 = onehot_argmax(r)
+    r = r - i7
+    i8 = onehot_argmax(r)
+    r = r - i8
+    i9 = onehot_argmax(r)
+    i10 = r - i9
+    v = dot(S.sc, i0)
+    sig = dot(S.sc, i1)
+    of = dot(S.sc, i2)
+    run = dot(S.sc, i3)
+    ph = dot(S.sc, i4)
+    p0 = dot(S.sc, i5)
+    vB = dot(S.sc, i6)
+    oB = dot(S.sc, i7)
+    n = dot(S.sc, i8)
+    sff = dot(S.sc, i9)
+    sseB = dot(S.sc, i10)
+    r = ones(K)
+    j1 = onehot_argmax(r)
+    r = r - j1
+    j2 = onehot_argmax(r)
+    r = r - j2
+    j3 = onehot_argmax(r)
+    j4 = r - j3
+    od = ones(d_out)
+
+    u = S.x_prev
+    uu = dot(u, u)
+    valid = uu > 0
+    V0 = where(is_class, LG, SR) / d_in
+    B0 = where(is_class, BG, BR)
+    dof = d_out - is_class
+    fc = f * valid
+    ff = dot(fc, fc)
+
+    # diagnostics: where is the regression loss
+    zz = fc - (S.yA + S.os @ S.SY) / (1 + of + sum(S.os))
+    zz = reg * dot(zz, zz)
+
+    # likelihood of staying, of a fresh rule, and of each stored rule
+    cb = (dot(S.c, u) + v) * valid
+    q = dot(u, S.Pu) + cb
+    e1 = fc - S.yA
+    s1 = sig + q
+    pA = softmax(S.yA / sqrt(1 + 0.39 * q))
+    lA = where(is_class, 0 - log(dot(pA, f) + 0.001), 0.5 * (dot(e1, e1) / s1 + dof * log(s1)))
+    s0 = sig + V0 * uu + B0
+    l0 = where(is_class, log(d_out), 0.5 * (ff / s0 + dof * log(s0)))
+    qS = S.pk * (uu + 1)
+    Z = outer(1 / sqrt(1 + 0.39 * qS), od) * S.SY
+    sS = sig + qS
+    lS = where(is_class, log(exp(Z) @ od) - Z @ f, 0.5 * (square(S.SY - fc) @ od / sS + dof * log(sS)))
+    of = (of + HF) * exp(clip(lA - l0, -CL, CL)) * valid
+    os = (S.os + HS) * exp(clip(lA - lS, -CL, CL)) * (1 - S.act) * (S.pk < 0.9 * V0) * valid
+    mx = max(os)
+    best = maximum(mx, of) + 0.000000001
+    sw = (of + sum(os) > TH) * valid
+    swS = sw * (mx > of)
+    swF = sw - swS
+    rs = swS * onehot_argmax(os)
+    keep = 1 - sw
+
+    stale = zz > 8 * dof * s1
+    S.l1 += zz * (1 - stale) * (run < 15)
+    S.l2 += zz * (1 - stale) * (run >= 15) * (run < 50)
+    S.l3 += zz * (1 - stale) * (run >= 50)
+    S.l4 += zz * stale
+
+    # switch
+    pr = dot(rs, S.pk)
+    y0 = keep * S.yA + rs @ S.SY
+    p0 = keep * p0 + swF * V0 + pr
+    v = keep * v + swF * B0 + pr
+    Pu = where(sw, p0 * u, S.Pu)
+    cb = where(sw, v, cb) * valid
+    W = keep * S.W
+    W = where(dot(rs, j1), S.W1, W)
+    W = where(dot(rs, j2), S.W2, W)
+    W = where(dot(rs, j3), S.W3, W)
+    W = where(dot(rs, j4), S.W4, W)
+    b = keep * S.b + rs @ S.SB
+    # Bayesian update
+    q = dot(u, Pu) + cb
+    kap = 1 / sqrt(1 + 0.39 * q)
+    p = softmax(kap * y0)
+    g = where(is_class, 1, 1 / (sig + q))
+    h = where(is_class, kap * kap * (1 - dot(p, p)) / dof, g)
+    e = where(is_class, kap * (f - p), fc - y0) * valid
+    S.W = SA * W + outer(e, (SA * g) * Pu)
+    S.b = SA * (b + (g * cb) * e)
+    S.M = (AL * keep) * S.M + outer(Pu, (AL * h) * Pu)
+    S.c = AL * (keep * S.c - (h * cb) * Pu)
+    rq = dot(u, Pu) / (uu + 0.001)
+    ph = where(sw, p0, ph + 0.15 * (rq - ph))
+    v = AL * (v - h * cb * cb) + (1 - AL) * B0
+    p0 = AL * p0 + (1 - AL) * V0
+    sigA = sig
+    nu = dot(e, e) * sig / (dof * (sig + q))
+    sig = where(is_class, sig, sig + 0.02 * valid * keep * (minimum(nu, 4 * sig) - sig))
+    # slot bookkeeping
+    nr = where(sw, 1 / best, 1)
+    os = (os + sw * S.act) * nr * (1 - rs)
+    of = of * nr * (1 - swF)
+    run = (run + 1) * keep
+    act = where(sw, rs, S.act)
+    calm = of + sum(os) < 0.3
+    al = (1 - sum(act)) * calm * (run >= R0)
+    act = act + al * onehot_argmax(S.age)
+    wr = act * calm
+    S.age = (S.age + 1) * (1 - act)
+    S.W1 = where(dot(wr, j1), S.W, S.W1)
+    S.W2 = where(dot(wr, j2), S.W, S.W2)
+    S.W3 = where(dot(wr, j3), S.W, S.W3)
+    S.W4 = where(dot(wr, j4), S.W, S.W4)
+    S.SB = where(outer(wr, od), outer(ones(K), S.b), S.SB)
+    S.pk = where(wr, ph, S.pk)
+    S.act = act
+    S.os = os
+
+    # B: same filter without memory
+    PuB = V0 * u - S.MB @ u + S.cB
+    cbB = (dot(S.cB, u) + vB) * valid
+    qB = dot(u, PuB) + cbB
+    pB = softmax(S.yB / sqrt(1 + 0.39 * qB))
+    e1 = fc - S.yB
+    sB = sigA + qB
+    LB = where(is_class, 0 - log(dot(pB, f) + 0.000001) - log(d_out), 0.5 * (dot(e1, e1) / sB + dof * log(sB)) - l0)
+    e2 = fc - S.yB / (1 + oB)
+    oB = (oB + 0.0143) * exp(clip(LB, -CL, CL)) * valid
+    dB = oB > TH
+    kB = 1 - dB
+    PuB = where(dB, V0 * u, PuB)
+    cbB = where(dB, B0 * valid, cbB)
+    qB = dot(u, PuB) + cbB
+    kap = 1 / sqrt(1 + 0.39 * qB)
+    yb = kB * S.yB
+    pB = softmax(kap * yb)
+    gB = where(is_class, 1, 1 / (sigA + qB))
+    hB = where(is_class, kap * kap * (1 - dot(pB, pB)) / dof, gB)
+    eB = where(is_class, kap * (f - pB), fc - yb) * valid
+    S.aB += is_class * dot(onehot_argmax(S.yB), f)
+    S.WB = (SA * kB) * S.WB + outer(eB, (SA * gB) * PuB)
+    S.bB = SA * (kB * S.bB + eB * (gB * cbB))
+    S.MB = (AL * kB) * S.MB + outer(PuB, (AL * hB) * PuB)
+    S.cB = AL * (kB * S.cB - PuB * (hB * cbB))
+    vB = AL * (where(dB, B0, vB) - hB * cbB * cbB) + (1 - AL) * B0
+    oB = oB * kB
+
+    # diagnostics
+    n = n + valid
+    sff = sff + ff
+    sseB = sseB + dot(e2, e2)
+    S.sf += fc
+    sst = sff - dot(S.sf, S.sf) / (n + 0.001) + 0.001
+    S.rB = reg * (3 - sseB / sst) * ones(1)
+    S.nFr += reg * swF
+    S.nSr += reg * swS
+    S.sc = v * i0 + sig * i1 + of * i2 + run * i3 + ph * i4 + p0 * i5 + vB * i6 + oB * i7 + n * i8 + sff * i9 + sseB * i10
+
+    # predict
+    yA = S.W @ x + S.b
+    Px = p0 * x - S.M @ x + S.c
+    qx = dot(x, Px) + dot(S.c, x) + v
+    SY = S.SB + outer(j1, S.W1 @ x) + outer(j2, S.W2 @ x) + outer(j3, S.W3 @ x) + outer(j4, S.W4 @ x)
+    E = exp(outer(1 / sqrt(1 + 0.39 * S.pk * (dot(x, x) + 1)), od) * SY)
+    PS = where(is_class, E / outer(E @ od, od), SY)
+    PA = where(is_class, softmax(yA / sqrt(1 + 0.39 * qx)), yA)
+    S.yB = S.WB @ x + S.bB
+    S.yA = yA
+    S.SY = SY
+    S.Pu = Px
+    S.x_prev = x
+    return (PA + os @ PS) / (1 + of + sum(os))

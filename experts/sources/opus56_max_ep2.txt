@@ -1,0 +1,151 @@
+"""HMM-gated bank of Bayesian linear experts; eps sweep + parallel gate variants."""
+
+K = 5
+H = 0.01
+NU = 8.0
+EPS = 0.0005
+
+STATE = {
+    "Q": (d_in, d_in), "r": (1,), "tq": (1,), "pb": (1,), "v": (d_in,), "qk": (K,),
+    "M": (d_in, K * d_out), "B": (K * d_out,), "Y": (K * d_out,),
+    "p": (K,), "V": (K,), "pi": (K,), "s": (K,), "s2": (1,),
+    "G": (K, K * d_out), "T": (K * d_out, d_out),
+    "x_prev": (d_in,),
+    "pa": (K,), "pc": (K,), "pd": (K,),
+    "z_r0": (1,), "z_ra": (1,), "z_rc": (1,), "z_rd": (1,),
+    "z_c0": (1,), "z_ca": (1,), "z_cc": (1,), "z_cd": (1,),
+    "z_nsw_reg": (1,), "z_nsw_cls": (1,),
+}
+
+
+def init(S):
+    A = push(eye(K * d_out), zeros(K * d_out))
+    L = eye(K * d_out) + A
+    A = A @ A
+    L = L @ (eye(K * d_out) + A)
+    A = A @ A
+    L = L @ (eye(K * d_out) + A)
+    A = A @ A
+    L = L @ (eye(K * d_out) + A)
+    A = A @ A
+    L = L @ (eye(K * d_out) + A)
+    i = L @ ones(K * d_out) - 1.0
+    A = push(eye(K), zeros(K))
+    L = eye(K) + A
+    A = A @ A
+    L = L @ (eye(K) + A)
+    A = A @ A
+    L = L @ (eye(K) + A)
+    k = L @ ones(K) - 1.0
+    A = push(eye(d_out), zeros(d_out))
+    L = eye(d_out) + A
+    A = A @ A
+    L = L @ (eye(d_out) + A)
+    A = A @ A
+    L = L @ (eye(d_out) + A)
+    j = L @ ones(d_out) - 1.0
+    lo = outer(k * d_out, ones(K * d_out))
+    ii = outer(ones(K), i)
+    S.G = (ii > lo - 0.5) * (ii < lo + d_out - 0.5)
+    within = i - d_out * (k @ S.G)
+    S.T = abs(outer(within, ones(d_out)) - outer(ones(K * d_out), j)) < 0.5
+    S.s = k < 0.5
+    S.pi = 0.02 + 0.9 * S.s
+    S.pa = S.pi
+    S.pc = S.pi
+    S.pd = S.pi
+    p0 = where(is_class, 6.0, 10.0) / d_in
+    S.p = p0 * ones(K)
+    S.r = p0 * ones(1)
+    S.pb = 0.3 * d_in * p0 * ones(1)
+    S.qk = 0.3 * d_in * p0 * ones(K)
+    S.s2 = 0.1 * ones(1)
+
+
+def step(S, x, f):
+    p0 = where(is_class, 6.0, 10.0) / d_in
+    cb = 0.3 * d_in
+    a = 1.0 - EPS
+    reg = 1.0 - is_class
+    xp = S.x_prev
+    ok = dot(xp, xp) > 0.0
+
+    # evidence of every expert on the sample that was just revealed
+    Tf = S.T @ f
+    E = Tf - S.Y
+    sq = S.G @ (E * E)
+    vk = 1.0 + S.qk
+    maha = sq / (S.s2 * vk)
+    lab = S.G @ (S.Y * Tf)
+    llr = -0.5 * (d_out * log(vk) + (NU + d_out) * log(1.0 + maha / NU))
+    ll = ok * where(is_class, log(0.95 * lab + 0.05 / d_out), llr)
+    prior = (1.0 - H) * S.pi + H / K
+    post = softmax(log(prior) + ll)
+    act = onehot_argmax(post)
+    stay = dot(act, S.s)
+    mA = act @ S.G
+    EA = mA * E
+
+    # logs: gate variants on the same experts
+    y0 = (S.Y * (prior @ S.G)) @ S.T
+    pra = 0.97 * S.pa + 0.03 / K
+    ya = (S.Y * (pra @ S.G)) @ S.T
+    S.pa = softmax(log(pra) + ll)
+    prc = 0.997 * S.pc + 0.003 / K
+    yc = (S.Y * (prc @ S.G)) @ S.T
+    S.pc = softmax(log(prc) + ll)
+    prd = 0.99 * S.pd + 0.01 / K
+    yd = (S.Y * (prd @ S.G)) @ S.T
+    lld = -0.5 * (d_out * log(vk) + (3.0 + d_out) * log(1.0 + maha / 3.0))
+    S.pd = softmax(log(prd) + ok * where(is_class, log(0.85 * lab + 0.15 / d_out), lld))
+    S.z_r0 += reg * dot(f - y0, f - y0) / d_out
+    S.z_ra += reg * dot(f - ya, f - ya) / d_out
+    S.z_rc += reg * dot(f - yc, f - yc) / d_out
+    S.z_rd += reg * dot(f - yd, f - yd) / d_out
+    S.z_c0 += is_class * dot(onehot_argmax(y0), f)
+    S.z_ca += is_class * dot(onehot_argmax(ya), f)
+    S.z_cc += is_class * dot(onehot_argmax(yc), f)
+    S.z_cd += is_class * dot(onehot_argmax(yd), f)
+    S.z_nsw_reg += reg * (1.0 - stay)
+    S.z_nsw_cls += is_class * (1.0 - stay)
+
+    # Bayesian update of the active expert (covariance P = r I + Q)
+    r = where(stay, S.r, dot(act, S.p))
+    pb = where(stay, S.pb, cb * r)
+    v = where(stay, S.v, r * xp)
+    q = dot(act, S.qk)
+    kap2 = 1.0 / (1.0 + 0.785 * q)
+    h = (1.0 - dot(mA * S.Y, S.Y)) / maximum(d_out - 1.0, 1.0)
+    gain = ok * where(is_class, sqrt(kap2), 1.0 / (1.0 + q))
+    curv = ok * where(is_class, kap2 * h, 1.0 / (1.0 + q))
+    u = v * sqrt(a * curv)
+    S.Q = (stay * a) * S.Q - outer(u, u)
+    S.tq = stay * a * S.tq - dot(u, u)
+    S.r = a * r + EPS * p0
+    S.pb = a * (pb - curv * pb * pb) + EPS * cb * p0
+    p = where(act, S.r + S.tq / d_in, S.p)
+    z = dot(act, sq) / (d_out * (1.0 + q))
+    S.s2 += reg * 0.03 * ok * (minimum(z, 5.0 * S.s2) - S.s2) / (1.0 + q)
+
+    # recycle slots: short-lived losers are wiped; keep one fresh slot once all are used
+    V = 0.998 * S.V + act
+    imm = (1.0 - act) * (V < 10.0)
+    vic = (min(V) >= 10.0) * onehot_argmax(-V - 1000000.0 * act)
+    clr = maximum(imm, vic)
+    keep = 1.0 - clr @ S.G
+    S.M = S.M * keep + outer(gain * v, EA)
+    S.B = S.B * keep + gain * pb * EA
+    S.p = where(clr, p0, p)
+    S.V = V * (1.0 - clr)
+
+    # predict with the posterior mixture
+    S.v = S.Q @ x + S.r * x
+    S.qk = where(act, dot(x, S.v) + S.pb, S.p * (dot(x, x) + cb))
+    Z = x @ S.M + S.B
+    ez = exp(clip(Z * (sqrt(1.0 / (1.0 + 0.785 * S.qk)) @ S.G), -20.0, 20.0))
+    S.Y = where(is_class, ez / ((S.G @ ez) @ S.G), Z)
+    y = (S.Y * (((1.0 - H) * post + H / K) @ S.G)) @ S.T
+    S.pi = post
+    S.s = act
+    S.x_prev = x
+    return y

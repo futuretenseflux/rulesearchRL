@@ -1,0 +1,184 @@
+"""v3: robust HMM gating (Student-t / label-noise floor), commit-before-train, RLS + tracking floor.
+Shadows: scalar-gain single experts with different floors (reset at every switch)."""
+R = 5            # rows: 0-3 experts, 4 blank
+HZ = 0.02
+NU = 6.0
+EPS = 0.05
+V0 = 0.1
+PC = 8.0
+FR = 0.05
+FC = 1.1
+F1R = 0.02
+F2R = 0.06
+F3R = 0.18
+F1C = 0.35
+F2C = 1.1
+F3C = 3.3
+PCS = 25.0
+
+STATE = {
+    "x": (d_in,), "y": (d_out,), "z": (R,),
+    "A1": (d_out, d_in), "A2": (d_out, d_in), "A3": (d_out, d_in), "A4": (d_out, d_in),
+    "B": (R, d_out), "Y": (R, d_out),
+    "PP": (d_in, d_in), "Px": (d_in,), "sv": (R,),
+    "P": (R,), "w": (R,), "u": (R,), "rk": (R,),
+    "S1": (d_out, d_in), "S2": (d_out, d_in), "S3": (d_out, d_in), "ps": (R,), "acc": (R, R),
+    "md": (1,), "s1d": (1,), "s2d": (1,), "s3d": (1,), "mr": (1,), "nfl": (1,),
+    "cal1": (1,), "cal2": (1,), "cal3": (1,), "se_r": (1,), "se_d": (1,),
+}
+
+
+def init(S):
+    Z = push(eye(R), zeros(R))
+    Z2 = Z @ Z
+    L = (eye(R) + Z) @ (eye(R) + Z2) @ (eye(R) + Z2 @ Z2)
+    S.rk = L @ ones(R) - 1.0
+    e0 = S.rk < 0.5
+    S.P = ones(R) * where(is_class, PC, 1.3) / d_in
+    S.ps = ones(R) * where(is_class, PCS, 1.3) / d_in
+    S.w = e0 * 1.0
+    S.u = where(S.rk > 3.5, 2.0, e0)
+    S.PP = eye(d_in)
+    S.z = V0 * e0 + 1.4 * (abs(S.rk - 1.0) < 0.5)
+
+
+def step(S, x, f):
+    one = ones(d_out)
+    e0 = S.rk < 0.5
+    e1 = abs(S.rk - 1.0) < 0.5
+    e2 = abs(S.rk - 2.0) < 0.5
+    e3 = abs(S.rk - 3.0) < 0.5
+    e4 = S.rk > 3.5
+    v = dot(S.z, e0)
+    vf = dot(S.z, e1)
+    age = dot(S.z, e2) + 1.0
+    rc = dot(S.z, e3)
+    nr = dot(S.z, e4)
+    xx = dot(S.x, S.x)
+    go = xx > 0.0
+    pi = where(is_class, PC, maximum(vf - v, 0.2 * vf)) / d_in
+    fl = where(is_class, FC, FR) / (d_in * square(1.0 + nr))
+    iv = where(is_class, 1.0, 1.0 / v)
+    hs = 1.0 / maximum(d_out - 1.0, 1.0)
+    old = (S.u > 0.995) * (1.0 - e4)
+
+    # ---- evidence of every hypothesis for the revealed target
+    s = where(e4, vf, S.sv + v)
+    ez = exp(S.Y * outer(1.0 / sqrt(1.0 + 0.39 * S.sv), one))
+    qm = (ez @ f) / (ez @ one)
+    m = square(f - S.Y) @ one
+    l = where(is_class, log((1.0 - EPS) * qm + EPS / d_out),
+              -0.5 * (d_out * log(s) + (NU + d_out) * log(1.0 + m / (NU * s))))
+    z = S.w * exp(l - max(l))
+    r = z / (sum(z) + 0.000000001)
+    r0 = dot(r, e4)
+    t = r0 > 0.5                              # blank wins -> recycle the LRU expert
+    c = t * onehot_argmax(-S.u)
+    r = r * (1.0 - t * e4) + c * r0
+    act = onehot_argmax(r * (1.0 - e4))
+    ra = dot(act, r)
+    ch = 1.0 - dot(act, old)
+    sw = maximum(ch, t)
+
+    # ---- robust Kalman update of the active expert
+    p = where(c, pi, S.P)
+    pj = dot(act, p)
+    pb = where(sw, pj, dot(S.P, e4))
+    hx = where(sw, S.x, S.Px)
+    sg = pb * dot(S.x, hx) + fl * xx + pj + fl
+    bo = old @ S.B
+    ym = old @ S.Y
+    ya = (act @ S.Y) * (1.0 - t)
+    qa = softmax(ya)
+    g = f - where(is_class, qa, ya)
+    nis = dot(g, g) / (d_out * (v + sg))
+    qy = (1.0 - EPS) * dot(qa, f)
+    om = where(is_class, qy / (qy + EPS / d_out), minimum(1.0, (NU + d_out) / (NU + d_out * nis)))
+    a = maximum(t, clip(3.0 * ra - 2.0, 0.0, 1.0)) * go * om
+    H = where(is_class, hs * (1.0 - dot(qa, qa)), iv)
+    den = a / (1.0 + a * H * sg)
+    k = (pb * hx + fl * S.x) * den
+    gi = g * iv
+    S.A1 = S.A1 * (1.0 - dot(c, e0)) + outer(gi * dot(act, e0), k)
+    S.A2 = S.A2 * (1.0 - dot(c, e1)) + outer(gi * dot(act, e1), k)
+    S.A3 = S.A3 * (1.0 - dot(c, e2)) + outer(gi * dot(act, e2), k)
+    S.A4 = S.A4 * (1.0 - dot(c, e3)) + outer(gi * dot(act, e3), k)
+    S.B = S.B * outer(1.0 - c, one) + outer(act, gi * ((pj + fl) * den))
+    S.PP = where(sw, eye(d_in), S.PP) - outer(hx * (H * pb * den), hx)
+    S.P = where(e4, pb, maximum(p - act * (H * den * pb * pb * dot(hx, hx) / d_in), 0.000001))
+    rc = where(ch, (1.0 - t) * (dot(act, S.u) < 0.75), rc)
+    S.u = where(e4, 2.0, maximum(0.99 * S.u, act))
+    w = ((1.0 - HZ) * r + 0.2 * HZ) * maximum(S.u > 0.000001, e4)
+    S.w = w / sum(w)
+    pn = dot(act, S.P)
+
+    # ---- logs of the last prediction
+    cl = is_class
+    rg = 1.0 - is_class
+    pm = exp(S.y)
+    hit = dot(onehot_argmax(S.y), f)
+    cf = max(pm)
+    S.cal1 += cl * (cf > 0.97) * (20000.0 * hit + 1.0)
+    S.cal2 += cl * (cf > 0.9) * (cf <= 0.97) * (20000.0 * hit + 1.0)
+    S.cal3 += cl * (cf > 0.7) * (cf <= 0.9) * (20000.0 * hit + 1.0)
+    y1 = S.S1 @ S.x + bo
+    y2 = S.S2 @ S.x + bo
+    y3 = S.S3 @ S.x + bo
+    j0 = where(is_class, 1000.0 * dot(onehot_argmax(ym), f), 0.0125 * dot(f - ym, f - ym) / d_out)
+    j1 = where(is_class, 1000.0 * dot(onehot_argmax(y1), f), 0.0125 * dot(f - y1, f - y1) / d_out)
+    j2 = where(is_class, 1000.0 * dot(onehot_argmax(y2), f), 0.0125 * dot(f - y2, f - y2) / d_out)
+    j3 = where(is_class, 1000.0 * dot(onehot_argmax(y3), f), 0.0125 * dot(f - y3, f - y3) / d_out)
+    ok = rg * (age > 3.5) * (pj < 0.1 * pi) * (1.0 - ch)
+    S.acc += outer(e0, j0 * e0 + j1 * e1 + j2 * e2 + j3 * e3) + outer(e1, ok * e0 + ok * dot(f - ym, f - ym) / d_out * e1)
+    a0 = e0 @ S.acc
+    a1 = e1 @ S.acc
+    isr = nr > 1.5
+    S.md = ones(1) * (1.0 - isr) * dot(a0, e0)
+    S.s1d = ones(1) * (1.0 - isr) * dot(a0, e1)
+    S.s2d = ones(1) * (1.0 - isr) * dot(a0, e2)
+    S.s3d = ones(1) * (1.0 - isr) * dot(a0, e3)
+    S.mr = ones(1) * isr * dot(a0, e0)
+    S.nfl = ones(1) * (1.0 - isr) * (1000.0 * cl + rg)
+    S.se_r = ones(1) * isr * 10.0 * dot(a1, e1) / (dot(a1, e0) + 1.0)
+    S.se_d = ones(1) * (1.0 - isr) * 10.0 * dot(a1, e1) / (dot(a1, e0) + 1.0)
+
+    # ---- shadows
+    n = xx + 1.0
+    p0s = where(is_class, PCS, maximum(vf - v, 0.2 * vf)) / d_in
+    pv = where(sw, p0s, S.ps)
+    fs = (where(is_class, F1C, F1R) * e0 + where(is_class, F2C, F2R) * e1 + where(is_class, F3C, F3R) * e2) / d_in
+    pe = pv + fs
+    q1 = softmax(y1 * (1.0 - sw))
+    q2 = softmax(y2 * (1.0 - sw))
+    q3 = softmax(y3 * (1.0 - sw))
+    Hv = where(is_class, hs * (1.0 - dot(q1, q1) * e0 - dot(q2, q2) * e1 - dot(q3, q3) * e2), iv)
+    dv = go / (1.0 + Hv * pe * n)
+    kv = pe * dv * iv
+    S.S1 = where(sw, 0.0, S.S1) + outer((f - where(is_class, q1, y1 * (1.0 - sw))) * dot(kv, e0), S.x)
+    S.S2 = where(sw, 0.0, S.S2) + outer((f - where(is_class, q2, y2 * (1.0 - sw))) * dot(kv, e1), S.x)
+    S.S3 = where(sw, 0.0, S.S3) + outer((f - where(is_class, q3, y3 * (1.0 - sw))) * dot(kv, e2), S.x)
+    S.ps = pv * (1.0 - Hv * dv * pv * xx / d_in)
+
+    # ---- noise level, scale, stream type
+    rho = v / (v + sg)
+    v = clip(v * (1.0 + 0.04 * rho * (1.04 * minimum(nis, 5.0) - 1.0) * (1.0 - sw) * (ra > 0.9) * go), 0.005, 1.0)
+    vf = vf + 0.01 * go * (dot(f, f) / d_out - vf)
+    age = where(ch, 0.0, age)
+    nr = nr + rc * (abs(age - 10.0) < 0.5)
+    S.z = v * e0 + vf * e1 + age * e2 + rc * e3 + nr * e4
+
+    # ---- predict
+    fl = where(is_class, FC, FR) / (d_in * square(1.0 + nr))
+    nn = dot(x, x) + 1.0
+    S.Px = S.PP @ x
+    S.sv = where(act, pb * dot(x, S.Px) + pn, S.P * nn) + fl * nn
+    Y = push(S.Y, zeros(d_out))
+    Y = push(Y, S.A4 @ x)
+    Y = push(Y, S.A3 @ x)
+    Y = push(Y, S.A2 @ x)
+    Y = push(Y, S.A1 @ x)
+    S.Y = Y + S.B
+    ez = exp(S.Y * outer(1.0 / sqrt(1.0 + 0.39 * S.sv), one))
+    S.y = where(is_class, log(S.w @ (ez / outer(ez @ one, one)) + 0.000001), S.w @ S.Y)
+    S.x = x
+    return S.y

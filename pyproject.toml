@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: BSD-3-Clause
+
+[build-system]
+requires = ["setuptools>=45", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openenv-searchrl"
+version = "0.1.0"
+description = "OpenEnv environment: search for online learning programs that beat a tuned NN+GD baseline"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "BSD-3-Clause"
+dependencies = [
+    "openenv>=1.1.0",
+    "numpy>=1.26",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+eval = [
+    "inspect-ai>=0.3.0",
+]
+
+[project.scripts]
+# Server entry point: `uv run --project . server` or `python -m searchrl.server.app`
+server = "searchrl.server.app:main"
+
+[tool.setuptools]
+include-package-data = true
+packages = [
+    "searchrl",
+    "searchrl.server",
+    "searchrl.core",
+    "searchrl.searchers",
+    "searchrl.evals",
+]
+package-dir = { "searchrl" = ".", "searchrl.server" = "server", "searchrl.core" = "core", "searchrl.searchers" = "searchers", "searchrl.evals" = "evals" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
