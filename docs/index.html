@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RuleSearchRL</title>
+<meta name="description" content="A benchmark and RL environment where language models search for learning rules that keep up when the task changes.">
+<meta property="og:title" content="RuleSearchRL">
+<meta property="og:description" content="Can a model write a learning rule that keeps up when the task changes?">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1 14V5h6v9V5h8' fill='none' stroke='%23ff4f00' stroke-width='2'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500&family=Geist+Mono&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#111213);--ink:light-dark(#131416,#f1f1f0);--mute:light-dark(#63666b,#a0a3a8);--net:light-dark(#8a8d92,#7d8086);--line:light-dark(#e4e5e7,#2b2d30);--soft:light-dark(#f5f5f6,#1a1c1e);--hot:#ff4f00}
+*{box-sizing:border-box;min-width:0}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 Geist,system-ui,sans-serif;overflow-x:clip}
+header,main,footer{max-width:1240px;margin-inline:auto;padding-inline:max(5vw,20px)}
+h1,h2,h3,p,ul,ol,figure{margin:0}
+h1,h2{font-weight:500;letter-spacing:-.03em;line-height:1.06;text-wrap:balance}
+h1{font-size:clamp(34px,5vw,60px);max-width:17em}
+h2{font-size:clamp(28px,3.4vw,42px);max-width:18em}
+h3{font-weight:500;font-size:22px;letter-spacing:-.015em;line-height:1.25}
+p{max-width:62ch;text-wrap:pretty}
+a{color:inherit;text-underline-offset:.2em;text-decoration-thickness:1px}
+a:hover{text-decoration-color:var(--hot)}
+:focus-visible{outline:2px solid var(--hot);outline-offset:3px}
+.q{color:var(--mute)}
+small,figcaption{font-size:14px;line-height:1.5;color:var(--mute)}
+nav{display:flex;justify-content:space-between;align-items:center;min-height:72px}
+nav b{font-weight:500}
+nav a{padding-block:10px}
+nav span{display:flex;gap:24px}
+
+.hero{display:flex;flex-direction:column;min-height:min(100svh,900px);padding-bottom:28px}
+.hero h1{margin-top:clamp(20px,5vh,56px)}
+.hero p{margin-top:20px;color:var(--mute)}
+.hero figure{flex:1;display:flex;flex-direction:column;margin-top:clamp(28px,5vh,52px)}
+.key{display:flex;flex-wrap:wrap;gap:4px 24px;font-size:14px;min-height:22px;font-variant-numeric:tabular-nums}
+.key i{display:inline-block;width:18px;height:2px;margin-right:8px;vertical-align:middle;background:var(--net)}
+.key .e i{background:var(--hot);height:3px}
+#chart{flex:1;width:100%;min-height:290px;display:block;touch-action:pan-y}
+figcaption{max-width:78ch;margin-top:14px}
+
+section{padding-top:clamp(80px,12vw,150px)}
+section>p{margin-top:20px}
+.part{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,460px);gap:28px clamp(32px,8vw,120px);align-items:center;padding-block:clamp(36px,5vw,60px);border-top:1px solid var(--line)}
+.part p{margin-top:12px;max-width:50ch}
+.first{margin-top:clamp(36px,5vw,60px)}
+svg text{font:13px Geist,system-ui,sans-serif;fill:var(--ink)}
+svg .m{fill:var(--mute)}
+.part svg{width:100%;height:auto;display:block;overflow:visible}
+
+.out{list-style:none;padding:0;margin-top:clamp(32px,4vw,52px)}
+.out li{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:4px 32px;align-items:baseline;padding-block:14px;border-top:1px solid var(--line)}
+.out s{font-size:clamp(19px,2.1vw,26px);letter-spacing:-.015em;line-height:1.3;color:var(--mute);text-decoration-color:var(--hot);text-decoration-thickness:2px}
+.out strong{font-weight:500;font-size:clamp(28px,3.4vw,42px);letter-spacing:-.03em;line-height:1.15}
+.out .end{padding-top:22px}
+.limits{margin-top:44px;padding-left:1.1em;max-width:66ch}
+.limits li{margin-top:8px}
+.limits li::marker{color:var(--mute)}
+
+.dots{margin-top:44px;position:relative}
+.row{display:grid;grid-template-columns:190px minmax(0,1fr);align-items:center;height:46px}
+.track{position:relative;height:100%}
+.track::before{content:"";position:absolute;inset:50% 0 auto;border-top:1px solid var(--line)}
+.track button{position:absolute;top:50%;width:26px;height:26px;margin:-13px;padding:0;border:0;background:none;cursor:default}
+.track button::after{content:"";position:absolute;inset:7px;border-radius:50%;background:var(--ink);box-shadow:0 0 0 2px var(--bg)}
+.track button:hover{z-index:2}
+.track button:hover::after,.track button:focus-visible::after{background:var(--hot)}
+.rule{position:absolute;top:0;bottom:-6px;border-left:3px solid var(--hot)}
+.axis{height:28px}.axis .track::before{display:none}
+.axis .track span{position:absolute;top:8px;transform:translateX(-50%);font-size:13px;color:var(--mute);font-variant-numeric:tabular-nums}
+.lab{height:26px}.lab .track::before{display:none}
+.lab .track span{position:absolute;right:0;font-size:14px;white-space:nowrap}
+#read{min-height:22px;margin-top:10px;font-size:14px;color:var(--mute)}
+details{margin-top:14px;font-size:15px}
+summary{cursor:pointer;padding-block:10px;width:max-content}
+table{border-collapse:collapse;font-variant-numeric:tabular-nums;width:100%;max-width:640px}
+th,td{text-align:right;padding:8px 0 8px 12px;border-top:1px solid var(--line);font-weight:400}
+th:first-child,td:first-child{text-align:left;padding-left:0}
+thead th{color:var(--mute);border:0}
+.notes p+p{margin-top:12px}.notes{margin-top:24px}
+
+.step{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.7fr);gap:16px clamp(32px,6vw,90px);padding-block:36px;border-top:1px solid var(--line)}
+.step p{margin-top:10px;color:var(--mute);font-size:16px}
+.code{position:relative;background:var(--soft)}
+pre{margin:0;padding:52px 20px 20px;overflow-x:auto;font:14px/1.6 "Geist Mono",ui-monospace,monospace;tab-size:4}
+.copy{position:absolute;top:0;right:0;height:44px;padding-inline:20px;border:0;background:none;color:var(--mute);font:14px Geist,system-ui,sans-serif;cursor:pointer}
+.copy:hover{color:var(--ink)}
+code{font-family:"Geist Mono",ui-monospace,monospace;font-size:.9em;overflow-wrap:anywhere}
+footer{display:flex;flex-wrap:wrap;gap:8px 28px;margin-top:clamp(80px,12vw,150px);padding-block:32px;font-size:15px}
+footer span{margin-right:auto;color:var(--mute)}
+@media(max-width:760px){
+ body{font-size:16px}
+ .part,.step{grid-template-columns:minmax(0,1fr)}
+ .out li{grid-template-columns:minmax(0,1fr)}
+ .row{grid-template-columns:minmax(0,1fr);height:auto}.row .track{height:32px}
+ .row>span:empty{display:none}.row:not(.axis,.lab){padding-top:8px}
+}
+</style>
+</head>
+<body>
+<header class="hero">
+  <nav><b>RuleSearchRL</b><span><a href="#use">Use it</a><a href="https://github.com/futuretenseflux/rulesearchRL">GitHub</a></span></nav>
+  <h1>Can a model write a learning rule that keeps up when the task changes?</h1>
+  <p>A language model gets 20 experiments to write a small program that learns as it goes. Its score is how far that program beats a tuned neural network on tasks the model has never seen.</p>
+  <figure>
+    <div class="key" id="key"><span class="e"><i></i>Expert program</span><span><i></i>Tuned network</span></div>
+    <svg id="chart" role="img" aria-label="Prediction quality over 1,500 steps. The tuned network collapses at each of 11 rule changes. The expert program also dips while the four rules are new, but recovers almost at once when they return."></svg>
+    <figcaption>Real scores, averaged over 12 streams where four rules take turns. The network starts over at every change. The expert remembers. 1 is perfect; 0 is no better than guessing the average.</figcaption>
+  </figure>
+</header>
+
+<main>
+<section>
+  <h2>One episode</h2>
+  <div class="part first">
+    <div>
+      <p>The model gets a starter program and three tools. <code>check</code> finds mistakes. <code>evaluate</code> runs an experiment on the practice tasks. <code>submit</code> runs the hidden test and ends the episode.</p>
+      <p>What it writes is a whole learner: the model, the rule that updates it, and any memory it keeps. There is no gradient function, so every update has to be written out.</p>
+    </div>
+    <svg viewBox="0 0 360 190" role="img" aria-label="The model sends programs to the practice tasks up to 20 times and gets scores back. It submits one program to the hidden tasks, which gives the reward.">
+      <defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M1 1l6 3-6 3" fill="none" stroke="var(--ink)"/></marker>
+      <marker id="h" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M1 1l6 3-6 3" fill="none" stroke="var(--hot)" stroke-width="1.4"/></marker></defs>
+      <g fill="none" stroke="var(--ink)">
+        <rect x=".5" y="72" width="82" height="46"/><rect x="242" y="14" width="117" height="46"/>
+        <path d="M42 72V28H238" marker-end="url(#a)"/><path d="M242 48H62V68" marker-end="url(#a)"/>
+      </g>
+      <path d="M42 118V153H238" fill="none" stroke="var(--hot)" stroke-width="2" marker-end="url(#h)"/>
+      <rect x="242" y="130" width="117" height="46" fill="var(--hot)"/>
+      <text x="41" y="100" text-anchor="middle">Model</text><text x="300" y="42" text-anchor="middle">Practice tasks</text>
+      <text x="300" y="158" text-anchor="middle" style="fill:#131416">Hidden tasks</text>
+      <text x="142" y="20" text-anchor="middle">evaluate, up to 20 times</text><text class="m" x="152" y="65" text-anchor="middle">score</text>
+      <text x="142" y="145" text-anchor="middle">submit, once</text>
+    </svg>
+  </div>
+</section>
+
+<section>
+  <h2>Five things are necessary</h2>
+  <p class="q">Take any one away and the score stops meaning what it says.</p>
+
+  <div class="part first">
+    <div><h3>The rule has to change</h3>
+      <p>Behind each stream is a small random network that sets the right answers. It drifts and jumps, or takes turns with others and comes back, or has its inputs rotated.</p>
+      <p class="q">Without this, a learner could fit once and stop. Recovery would never be tested.</p></div>
+    <svg viewBox="0 0 360 196" role="img" aria-label="Three kinds of change. Drift: the rule shifts gradually and sometimes jumps. Recurring: rules A, B, C take turns and A returns. Basis: one rule, with its inputs rotated at each change.">
+      <defs>
+        <linearGradient id="g1"><stop stop-color="var(--ink)" stop-opacity=".06"/><stop offset="1" stop-color="var(--ink)" stop-opacity=".3"/></linearGradient>
+        <linearGradient id="g2"><stop stop-color="var(--ink)" stop-opacity=".75"/><stop offset="1" stop-color="var(--ink)" stop-opacity=".42"/></linearGradient>
+        <linearGradient id="g3"><stop stop-color="var(--ink)" stop-opacity=".14"/><stop offset="1" stop-color="var(--ink)" stop-opacity=".5"/></linearGradient>
+      </defs>
+      <text y="12">Drift</text><text class="m" x="360" y="12" text-anchor="end">slides, then jumps</text>
+      <rect y="20" width="138" height="28" fill="url(#g1)"/><rect x="140" y="20" width="98" height="28" fill="url(#g2)"/><rect x="240" y="20" width="120" height="28" fill="url(#g3)"/>
+      <text y="84">Recurring</text><text class="m" x="360" y="84" text-anchor="end">old rules return</text>
+      <g id="rec"></g>
+      <text y="156">Basis</text><text class="m" x="360" y="156" text-anchor="end">same rule, rotated inputs</text>
+      <g id="bas"></g>
+    </svg>
+  </div>
+
+  <div class="part">
+    <div><h3>The answer has to come late</h3>
+      <p>A learner predicts first and sees the right answer one step later. Every step counts, so learning fast matters as much as ending well.</p>
+      <p class="q">Without this, repeating the answer would score perfectly.</p></div>
+    <svg viewBox="0 0 360 170" role="img" aria-label="At each step the learner takes an input and makes a guess. The answer to that guess reaches it only at the next step.">
+      <g id="late"></g>
+    </svg>
+  </div>
+
+  <div class="part">
+    <div><h3>The budget has to be equal</h3>
+      <p>No program may store more numbers, or do more arithmetic per step, than a network 64 units wide. The limit scales with the size of the task.</p>
+      <p class="q">Without this, a bigger model could win without a better idea.</p></div>
+    <svg viewBox="0 0 360 150" role="img" aria-label="At the largest task size the expert program stores 2,338 of 2,469 allowed numbers and uses 10,290 of 10,329 allowed multiply-adds per step.">
+      <text y="22">Memory</text><text class="m" x="360" y="22" text-anchor="end">2,338 of 2,469 numbers</text>
+      <rect y="32" width="359" height="18" fill="none" stroke="var(--ink)" x=".5"/><rect y="32" width="340.9" height="18" fill="var(--ink)"/>
+      <text y="90">Compute</text><text class="m" x="360" y="90" text-anchor="end">10,290 of 10,329 multiply-adds</text>
+      <rect y="100" width="359" height="18" fill="none" stroke="var(--ink)" x=".5"/><rect y="100" width="358.6" height="18" fill="var(--ink)"/>
+      <text class="m" y="144">Expert program, 32 inputs and 5 outputs</text>
+    </svg>
+  </div>
+
+  <div class="part">
+    <div><h3>The opponent has to be fair</h3>
+      <p>The network’s width, learning rate and loss are tuned on the practice tasks. Then both programs run on the same hidden streams, and the score is the average difference.</p>
+      <p class="q">Without this, a gain could come from a weak opponent or an easy draw.</p></div>
+    <svg viewBox="0 0 360 160" role="img" aria-label="The same streams go to both programs. The expert averages 0.776 and the tuned network 0.564, so the score is plus 0.212.">
+      <g fill="none" stroke="var(--ink)"><path d="M62 80H84M84 80V32H102" marker-end="url(#a)"/><path d="M84 80V128H102" marker-end="url(#a)"/>
+      <rect x="106" y="10" width="104" height="44"/><rect x="106" y="106" width="104" height="44"/>
+      <path d="M210 32H272V62M210 128H272V98"/></g>
+      <text y="76">Same</text><text y="92">streams</text>
+      <text x="158" y="36" text-anchor="middle">Expert program</text><text x="158" y="132" text-anchor="middle">Tuned network</text>
+      <text x="240" y="25" text-anchor="middle">0.776</text><text x="240" y="145" text-anchor="middle">0.564</text>
+      <text x="238" y="90" style="font-size:28px;font-weight:500;letter-spacing:-.03em">+0.212</text>
+    </svg>
+  </div>
+
+  <div class="part">
+    <div><h3>The test has to be hidden</h3>
+      <p>The final test uses new streams, input sizes the model never practised on, and a kind of change it never practised with.</p>
+      <p class="q">Without this, a program could just fit the practice tasks. After 10 tries of random search, the best program gained 0.008 in practice and lost 0.011 on the hidden test.</p></div>
+    <svg viewBox="0 0 360 200" role="img" aria-label="Practice tasks use 8 and 16 inputs with drift and recurring changes. Hidden tasks use 4, 24 and 32 inputs with drift, recurring and basis changes. They never overlap.">
+      <g id="grid"></g>
+    </svg>
+  </div>
+</section>
+
+<section>
+  <h2>Together, they are sufficient</h2>
+  <p class="q">When a program scores clearly above zero, the easy explanations are already ruled out.</p>
+  <ul class="out">
+    <li><s>It fitted one fixed rule.</s><span>The rule changes.</span></li>
+    <li><s>It saw the answer first.</s><span>Answers come one step late.</span></li>
+    <li><s>It was simply bigger.</s><span>The budget is equal.</span></li>
+    <li><s>It had a weak opponent.</s><span>The network is tuned, on the same streams.</span></li>
+    <li><s>It fitted the practice tasks.</s><span>The test is hidden.</span></li>
+    <li class="end"><strong>It learns better.</strong><span>The explanation that’s left.</span></li>
+  </ul>
+  <ul class="limits">
+    <li>That holds for this network, this budget and these streams. It says nothing yet about control tasks or larger models.</li>
+    <li>Differences below about 0.004 are too small to read into.</li>
+    <li>The default hidden seed and the expert programs are public. For a contest, set your own seed.</li>
+  </ul>
+</section>
+
+<section>
+  <h2>Every model beat the network. None reached the expert.</h2>
+  <p class="q">Each dot is one episode: the score on the hidden test, five episodes per model.</p>
+  <div class="dots" id="dots"></div>
+  <p id="read" aria-live="polite">Point at a dot to read its score.</p>
+  <div class="notes">
+    <p>The expert is a reference, not a rival on equal terms. It was tuned offline with far more than 20 experiments, starting from programs that Opus 5.6 wrote in a maximum-effort run that ended before it could submit.</p>
+    <p>This is version 0.1. It ranks models, but it doesn’t yet make the strongest ones fail.</p>
+  </div>
+  <details><summary>Show the numbers</summary><table><thead><tr><th>Model, effort</th><th>Mean</th><th>Lowest</th><th>Highest</th></tr></thead><tbody id="tb"></tbody></table></details>
+</section>
+
+<section id="use">
+  <h2>Use it</h2>
+  <div class="step first"><div><h3>Install</h3><p>Needs Python 3.10 or later. The package is called <code>searchrl</code>.</p></div>
+<div class="code"><pre>git clone https://github.com/futuretenseflux/rulesearchRL.git
+cd rulesearchRL
+python -m venv .venv &amp;&amp; source .venv/bin/activate
+pip install -e ".[eval]" anthropic</pre></div></div>
+  <div class="step"><div><h3>Test a model</h3><p>Runs five episodes with <a href="https://inspect.aisi.org.uk/">Inspect</a> and reports the mean score. This calls the model’s API and costs money: five episodes of Opus 5.6 at high effort used 3.1 million tokens, mostly cached.</p><p>For another provider, install its package and change the model name.</p></div>
+<div class="code"><pre>export ANTHROPIC_API_KEY=...
+inspect eval evals/inspect_task.py \
+  --model anthropic/claude-opus-5-6 \
+  --epochs 5 -T budget=20</pre></div></div>
+  <div class="step"><div><h3>Write a learner yourself</h3><p>Free, and runs on your machine. This plain linear learner loses to the network by 0.067 on the hidden test, so there’s room to improve. In <code>step</code>, <code>x</code> is the new input and <code>f</code> is the answer to the previous one.</p></div>
+<div class="code"><pre>from searchrl import CallToolAction
+from searchrl.server.searchrl_environment import SearchRLEnvironment
+
+program = """
+LR = 0.03
+
+STATE = {"W": (d_out, d_in), "x_prev": (d_in,)}
+
+def init(S):
+    pass
+
+def step(S, x, f):
+    e = f - S.W @ S.x_prev
+    S.W += LR * outer(e, S.x_prev)
+    S.x_prev = x
+    return S.W @ x
+"""
+
+env = SearchRLEnvironment()
+env.reset(budget=20)
+
+def call(tool):
+    args = {"program": program}
+    return env.step(CallToolAction(tool_name=tool, arguments=args))
+
+print(call("evaluate").result.data["overall"])  # practice tasks
+print(call("submit").reward)                    # hidden test</pre></div></div>
+  <div class="step"><div><h3>Train on it</h3><p>Start the server and connect any <a href="https://github.com/meta-pytorch/OpenEnv">OpenEnv</a> client. The reward is zero until <code>submit</code>, which returns the hidden-test score. Running out of calls gives −1.</p></div>
+<div class="code"><pre>export SEARCHRL_HIDDEN_SEED=12345   # your own private number
+python -m searchrl.server.app --port 8000</pre></div></div>
+</section>
+</main>
+
+<footer><span>RuleSearchRL v0.1</span><a href="https://github.com/futuretenseflux/rulesearchRL">Code</a><a href="https://github.com/futuretenseflux/rulesearchRL#readme">Full documentation</a><a href="https://github.com/futuretenseflux/rulesearchRL/blob/main/experts/NOTES.md">How the expert was made</a></footer>
+
+<script>
+{
+const $=i=>document.getElementById(i), D={"nn":[0.202,0.219,0.078,0.149,0.366,0.311,0.425,0.323,0.443,0.495,0.226,0.362,0.445,0.499,0.45,0.532,0.462,0.401,0.384,0.397,0.636,0.519,0.561,0.534,0.495,-0.698,-0.397,-0.047,-0.014,0.256,0.194,0.125,0.268,0.373,0.384,0.385,0.475,0.456,0.551,0.463,0.554,0.557,0.647,0.589,0.552,0.648,0.667,0.687,0.65,0.728,-0.606,-0.649,-0.367,-0.19,0.16,-0.003,0.13,0.252,0.247,0.325,0.326,0.405,0.383,0.466,0.487,0.563,0.46,0.448,0.531,0.605,0.519,0.569,0.556,0.616,0.583,-1.049,-0.189,-0.09,0.047,0.003,0.12,0.154,0.235,0.269,0.299,0.318,0.329,0.422,0.334,0.423,0.505,0.618,0.587,0.578,0.561,0.562,0.623,0.593,0.538,0.689,-1.025,0.028,0.124,0.241,0.243,0.515,0.366,0.34,0.404,0.469,0.551,0.508,0.48,0.618,0.619,0.514,0.571,0.632,0.619,0.648,0.666,0.727,0.681,0.719,0.722,-0.481,-0.021,0.129,0.169,0.252,0.323,0.324,0.434,0.514,0.416,0.562,0.445,0.57,0.627,0.618,0.62,0.678,0.722,0.723,0.677,0.667,0.677,0.682,0.701,0.697,-0.855,-0.244,-0.126,0.027,0.069,0.208,0.327,0.208,0.456,0.342,0.372,0.341,0.353,0.444,0.534,0.567,0.702,0.5,0.577,0.624,0.596,0.655,0.625,0.664,0.701,-0.648,-0.322,-0.288,-0.352,-0.16,0.102,0.166,0.307,0.489,0.43,0.311,0.395,0.514,0.529,0.611,0.621,0.598,0.638,0.629,0.647,0.527,0.577,0.638,0.691,0.656,-0.438,-0.14,0.17,0.267,0.066,0.196,0.175,0.431,0.46,0.456,0.558,0.408,0.546,0.644,0.586,0.641,0.65,0.618,0.735,0.596,0.593,0.68,0.701,0.614,0.713,-0.522,-0.029,-0.136,0.143,0.145,0.283,0.395,0.468,0.464,0.598,0.527,0.573,0.575,0.497,0.647,0.572,0.685,0.701,0.638,0.711,0.647,0.702,0.703,0.748,0.692,-0.517,-0.49,-0.089,0.264,0.258,0.512,0.308,0.46,0.399,0.462,0.537,0.569,0.568,0.644,0.554,0.717,0.684,0.584,0.674,0.679,0.75,0.69,0.677,0.664,0.736,-0.714,-0.389,-0.544,-0.215,-0.029,0.352,0.276,0.379,0.234,0.392,0.475,0.596,0.531,0.582,0.594,0.687,0.671,0.636,0.628,0.622,0.628,0.746,0.67,0.672,0.687],"expert":[0.255,0.287,0.355,0.505,0.673,0.74,0.782,0.727,0.821,0.878,0.828,0.849,0.873,0.887,0.835,0.874,0.858,0.849,0.874,0.847,0.851,0.864,0.913,0.884,0.871,-0.242,0.277,0.482,0.506,0.54,0.677,0.75,0.778,0.809,0.855,0.868,0.745,0.839,0.891,0.861,0.906,0.885,0.876,0.906,0.891,0.834,0.879,0.873,0.898,0.91,-0.387,0.218,0.203,0.567,0.6,0.597,0.732,0.718,0.8,0.766,0.807,0.851,0.85,0.847,0.829,0.864,0.86,0.829,0.863,0.888,0.877,0.871,0.868,0.904,0.896,-0.806,0.286,0.298,0.535,0.677,0.658,0.812,0.791,0.835,0.839,0.766,0.82,0.873,0.821,0.841,0.886,0.856,0.893,0.887,0.863,0.872,0.911,0.871,0.879,0.919,0.17,0.885,0.898,0.892,0.888,0.915,0.911,0.907,0.902,0.876,0.923,0.892,0.878,0.911,0.916,0.903,0.882,0.881,0.889,0.912,0.886,0.91,0.897,0.927,0.91,0.357,0.906,0.838,0.9,0.906,0.921,0.884,0.917,0.902,0.903,0.912,0.897,0.911,0.913,0.919,0.906,0.914,0.898,0.916,0.904,0.893,0.898,0.891,0.93,0.903,0.243,0.881,0.861,0.854,0.869,0.873,0.858,0.88,0.879,0.871,0.897,0.905,0.857,0.838,0.909,0.857,0.868,0.882,0.868,0.887,0.895,0.875,0.87,0.877,0.868,0.362,0.883,0.889,0.893,0.873,0.885,0.875,0.874,0.905,0.894,0.915,0.917,0.865,0.9,0.901,0.895,0.9,0.905,0.908,0.905,0.901,0.881,0.905,0.89,0.881,0.367,0.888,0.845,0.884,0.919,0.919,0.89,0.904,0.9,0.911,0.922,0.87,0.852,0.892,0.889,0.905,0.897,0.902,0.908,0.842,0.887,0.908,0.883,0.886,0.906,0.275,0.865,0.884,0.909,0.895,0.917,0.876,0.922,0.914,0.913,0.899,0.886,0.875,0.859,0.917,0.91,0.902,0.913,0.895,0.921,0.894,0.923,0.876,0.929,0.907,0.409,0.879,0.85,0.918,0.901,0.92,0.91,0.935,0.882,0.902,0.908,0.869,0.914,0.929,0.898,0.912,0.9,0.912,0.925,0.889,0.9,0.917,0.893,0.901,0.896,0.128,0.87,0.908,0.886,0.806,0.886,0.87,0.826,0.881,0.892,0.904,0.877,0.892,0.922,0.874,0.842,0.908,0.889,0.853,0.9,0.915,0.911,0.859,0.882,0.888]};
+// main chart: 300 points, 5 steps each; 12 blocks of 25 points
+const svg=$('chart'), key=$('key'), keyHTML=key.innerHTML, LO=-1.1, HI=1;
+let W,H,X,Y;
+const line=(a,s)=>`<path d="${a.map((v,i)=>(i?'L':'M')+X(i+.5).toFixed(1)+' '+Y(v).toFixed(1)).join('')}" fill="none" stroke-linejoin="round" ${s}/>`;
+function draw(){
+  W=svg.clientWidth;H=svg.clientHeight;if(!W)return;
+  const T=14,B=34;X=i=>i/300*W;Y=v=>T+(HI-v)/(HI-LO)*(H-T-B);
+  let s='';
+  for(let b=1;b<12;b++)s+=`<path d="M${X(b*25)} ${T}V${H-B}" stroke="var(--line)"/>`;
+  s+=`<path d="M0 ${Y(1)}H${W}M0 ${Y(0)}H${W}" stroke="var(--line)"/>`;
+  s+=line(D.nn,'stroke="var(--net)" stroke-width="1.75"')+line(D.expert,'stroke="var(--hot)" stroke-width="2.5"');
+  const t=(x,y,c,a='start')=>`<text x="${x}" y="${y}" text-anchor="${a}" class="m" style="paint-order:stroke;stroke:var(--bg);stroke-width:5px">${c}</text>`;
+  s+=t(W,Y(1)-4,'1','end')+t(W,Y(0)-4,'0','end');
+  const y=H-B+8;
+  s+=`<path d="M1 ${y}v5H${X(100)-5}v-5M${X(100)+5} ${y}v5H${W-1}v-5" fill="none" stroke="var(--ink)"/>`;
+  s+=`<text x="${X(50)}" y="${H-3}" text-anchor="middle">${W<520?'New rules':'Four new rules'}</text><text x="${X(200)}" y="${H-3}" text-anchor="middle">The same rules return</text>`;
+  svg.innerHTML=s+'<path id="cur" stroke="var(--ink)" visibility="hidden"/>';
+}
+const chartRO=new ResizeObserver(draw);chartRO.observe(svg);
+svg.addEventListener('pointermove',e=>{
+  const i=Math.max(0,Math.min(299,Math.floor((e.clientX-svg.getBoundingClientRect().left)/W*300))),c=$('cur');
+  c.setAttribute('d',`M${X(i+.5)} 14V${H-34}`);c.setAttribute('visibility','visible');
+  key.innerHTML=`<span class="e"><i></i>Expert program ${D.expert[i].toFixed(2)}</span><span><i></i>Tuned network ${D.nn[i].toFixed(2)}</span><span class="q">step ${i*5+1}</span>`;
+});
+svg.addEventListener('pointerleave',()=>{$('cur')?.setAttribute('visibility','hidden');key.innerHTML=keyHTML});
+
+// small diagrams
+const seq=[...'ABCBACAB'];
+$('rec').innerHTML=seq.map((c,i)=>`<rect x="${i*45}" y="92" width="43" height="28" ${c=='A'?'fill="var(--hot)"':`fill="var(--ink)" fill-opacity="${c=='B'?.1:.26}"`}/><text x="${i*45+21.5}" y="111" text-anchor="middle" ${c=='A'?'style="fill:#131416"':''}>${c}</text>`).join('');
+$('bas').innerHTML=[0,115,215,320].map((r,i)=>`<rect x="${i*90}" y="164" width="88" height="28" fill="var(--ink)" fill-opacity=".1"/><path transform="translate(${i*90+44} 178) rotate(${r})" d="M-9 0H9M4-4l5 4-5 4" fill="none" stroke="var(--ink)" stroke-width="1.5"/>`).join('');
+$('late').innerHTML=[0,1,2].map(i=>{const x=i*140;return `<text x="${x+40}" y="12" text-anchor="middle">input ${i+1}</text><path d="M${x+40} 20V46" stroke="var(--ink)" marker-end="url(#a)"/><rect x="${x+.5}" y="50" width="79" height="40" fill="none" stroke="var(--ink)"/><text x="${x+40}" y="75" text-anchor="middle">step ${i+1}</text><path d="M${x+40} 90V118" stroke="var(--ink)" marker-end="url(#a)"/><text x="${x+40}" y="136" text-anchor="middle">guess ${i+1}</text>`+(i<2?`<path d="M${x+76} 132H${x+110}V70H${x+136}" fill="none" stroke="var(--hot)" stroke-width="2" marker-end="url(#h)"/><text x="${x+110}" y="156" text-anchor="middle">answer ${i+1}</text>`:'')}).join('');
+const sizes=[4,8,16,24,32], kinds=['Drift','Recurring','Basis'];
+$('grid').innerHTML=sizes.map((s,i)=>`<text x="${120+i*54}" y="14" text-anchor="middle">${s}</text>`).join('')+'<text class="m" y="14">Inputs</text>'+
+ kinds.map((k,j)=>`<text y="${54+j*40}">${k}</text>`+sizes.map((s,i)=>{const p=s==8||s==16,x=120+i*54,y=50+j*40;return p?(j<2?`<circle cx="${x}" cy="${y}" r="8" fill="none" stroke="var(--ink)" stroke-width="1.5"/>`:`<path d="M${x-3} ${y}h6" stroke="var(--line)" stroke-width="2"/>`):`<circle cx="${x}" cy="${y}" r="9" fill="var(--hot)"/>`}).join('')).join('')+
+ '<circle cx="8" cy="184" r="7" fill="none" stroke="var(--ink)" stroke-width="1.5"/><text x="24" y="188">practice</text><circle cx="128" cy="184" r="8" fill="var(--hot)"/><text x="144" y="188">hidden test</text>';
+
+// results
+const R=[['Fable 5.2','high',[.1301,.1524,.1629,.125,.156]],['Opus 5.6','high',[.1228,.1348,.1193,.1317,.1213]],['Sonnet 5.6','high',[.0709,.1521,.1603,.1587,.0673]],['Opus 5.6','medium',[.1121,.0835,.1206,.1433,.1047]],['Opus 5.5','medium',[.0957,.0929,.097,.1102,.0669]],['Sonnet 5.5','medium',[.019,.0241,.0139,.0222,.0283]]];
+const EX=.2119, pc=v=>v/.22*100, f=v=>(v<0?'−':'+')+Math.abs(v).toFixed(3), rule=`<i class="rule" style="left:${pc(EX)}%"></i>`;
+$('dots').innerHTML=`<div class="row lab"><span></span><div class="track"><span>Expert ${f(EX)}</span></div></div>`+
+ R.map(([m,e,v])=>`<div class="row"><span>${m} <span class="q">${e}</span></span><div class="track">${rule}${v.map((s,i)=>`<button style="left:${pc(s)}%" data-t="${m}, ${e} effort, episode ${i+1}: ${f(s)}" aria-label="${m}, ${e} effort, episode ${i+1}: ${f(s)}"></button>`).join('')}</div></div>`).join('')+
+ `<div class="row axis"><span></span><div class="track">${[0,.05,.1,.15,.2].map(v=>`<span style="left:${pc(v)}%">${v?v.toFixed(2):'0'}</span>`).join('')}</div></div>`;
+for(const ev of ['pointerover','focusin','click'])$('dots').addEventListener(ev,e=>{if(e.target.dataset.t)$('read').textContent=e.target.dataset.t});
+$('tb').innerHTML=R.map(([m,e,v])=>`<tr><td>${m}, ${e}</td><td>${f(v.reduce((a,b)=>a+b)/5)}</td><td>${f(Math.min(...v))}</td><td>${f(Math.max(...v))}</td></tr>`).join('')+`<tr><td>Expert</td><td>${f(EX)}</td><td></td><td></td></tr>`;
+
+// copy buttons
+for(const p of document.querySelectorAll('.code')){
+  const b=document.createElement('button');b.className='copy';b.textContent='Copy';p.append(b);
+  b.onclick=()=>navigator.clipboard.writeText(p.querySelector('pre').textContent).then(()=>b.textContent='Copied',()=>b.textContent='Press Ctrl+C').then(()=>setTimeout(()=>b.textContent='Copy',1600));
+}
+}
+</script>
+</body>
+</html>

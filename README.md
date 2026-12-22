@@ -15,6 +15,8 @@ tags:
 
 # RuleSearchRL: search for learning rules that keep up when the task changes
 
+**[See how it works](https://futuretenseflux.github.io/rulesearchRL/)**, with diagrams and instructions.
+
 The Python package is named `searchrl`.
 
 An [OpenEnv](https://github.com/meta-pytorch/OpenEnv) environment in which an
@@ -137,7 +139,7 @@ With [Inspect AI](https://inspect.aisi.org.uk/):
 
 ```bash
 pip install -e ".[eval]"
-inspect eval searchrl/evals/inspect_task.py --model anthropic/claude-opus-5-5 -T budget=20 --epochs 5
+inspect eval evals/inspect_task.py --model anthropic/claude-opus-5-5 -T budget=20 --epochs 5
 ```
 
 The score is the mean episode reward. Compare it with the reference searchers
